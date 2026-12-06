@@ -10,6 +10,10 @@
 - Parallel NAND (TSOP48, BGA63, OneNAND, ...): read, verify and ID check
   (untested on hardware)
 - GAL/ATF PLDs: read and verify, one byte per fuse (untested on hardware)
+- Microcontrollers on their logic images: PIC10/12/16/18, AT89/W78/W79
+  8051s, S3F9454, TP280x, CS8955 and MTV416: read and verify of flash, data
+  EEPROM and configuration bytes; PIC18 data lands at its hex-file
+  addresses (untested on hardware)
 
 ### Fixed
 - Part list: the last part of each vendor record group had the capacity,

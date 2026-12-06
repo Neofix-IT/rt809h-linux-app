@@ -30,7 +30,8 @@ Start **RT809H Programmer** from your application menu (or run `rt809h-gui`).
 | 93xx Microwire, parallel NOR/EEPROM, EPROM (read) | experimental¹ |
 | SPI NAND, 25xx/95xx SPI EEPROMs | untested |
 | Parallel NAND (TSOP48, BGA63, OneNAND), GAL/ATF PLDs (read) | untested¹ |
-| eMMC, other MCUs | not supported |
+| MCUs: PIC10/12/16/18, AT89/W78/W79 8051s, S3F9454, TP280x, CS8955, MTV416 (read) | untested¹ |
+| eMMC | not supported |
 
 ¹ These need the programmer logic files (`LIB/ALGO_*.DAT`) from the vendor's
 Windows software: copy its `LIB` folder to `~/.local/share/rt809h/algos`. An
