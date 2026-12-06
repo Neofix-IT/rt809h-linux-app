@@ -159,18 +159,26 @@ image and fallback rails.
 
 | offset | field |
 |--------|-------|
-| 0 u32 | capacity in bytes (NAND: number of pages) |
+| 0 u32 | capacity in bytes (NAND: number of pages; PLD: fuses; MCU: flash) |
 | 6, 8, 10, 12, 14 u16 | rail words 1, 2, 3, 15, 18 (level, control, `0x211`, Vpp, Vcc) |
 | 16 u32 | erase timeout (units of 10 ms) |
 | 20 u32 | program timeout |
 | 24 u16 | write buffer, 8 by default (NAND: page size including the spare area) |
-| 26 u16 | NAND: pages per block |
-| 28 u16 | `0x100` by default (NAND: bus code, 0/1/2) |
-| 30 u16 | page / sector size (e.g. `0x100` on 29GL parts) |
-| 32 u32 | `0x100000` |
-| 36 u32 | flags (byte 36 = 1; byte 39 `0x80` on some 16-bit NOR) |
-| 40 u32 | flags (EPROM images: byte 42) |
-| 52 u8, 53 u16 | NAND: two geometry codes of the part record (`01`, `0x210` on most parts) |
+| 26 u16 | record 0x118 (NAND: pages per block; MCU: flash size) |
+| 28 u16 | record 0x11A, `0x100` by default (0 on PIC images; NAND: bus code) |
+| 30 u16 | page / sector size (29GL parts; MCU: data EEPROM bytes) |
+| 32 u16 | MCU: configuration bytes after the EEPROM (record 0xA8) |
+| 34 u16 | `0x10` |
+| 36 u8 | 1 |
+| 38 u8 | record 0x124 (pin count code) |
+| 39 u8 | record 0x125 (adapter / mode; PLDs drop bit 2, their PLCC mark; `0x80` on some 16-bit NOR) |
+| 40..64 | record bytes 0x126..0x13E: PIC address limits and PIC18 region addresses, NAND geometry codes (52, 53), PLD byte 63; byte 42 is sent one above record 0x128 when the record sets it |
+| 59 u8 | MCU: record 0xAC (configuration byte count on PIC18) |
+
+From offset 16 on, the block mirrors the part record from 0x10E (block
+offset + 0xFE), apart from the buffer, page and configuration words. A record
+field covers two bytes or more, so a block size above `0xFFFF` at 0x118
+runs into the bus word (PIC18F46K80: bus 1).
 
 Captured blocks:
 
@@ -192,6 +200,25 @@ Captured blocks:
 Parallel NAND reads stream every page with its spare area (`65`); `61`
 answers the ID bytes first (all `FF` with an empty socket). Erase and
 program flows of the NAND images are not captured yet.
+
+PLD reads stream one byte per fuse (`01` = intact); the vendor software does
+not send `61` for them.
+
+Microcontroller reads (`65`) stream the flash, then the data EEPROM (block
+offset 30) and the configuration bytes (offset 32): 16912 bytes on an
+ATmega164 (16 KiB + 512 + 16). PIC10/12/16 images stream their whole buffer
+as the record sizes it, with configuration and EEPROM at the vendor's buffer
+addresses. PIC18 images stream flash, 8 user ID bytes, the configuration
+bytes (record 0xAC) and the EEPROM (record 0x132) back to back; the vendor
+buffer, and the app, place them at 0x200000, 0x300000 and 0xF00000 (record
+0x126, 0x12E, 0x12A), the addresses of a PIC18 hex file. `61` answers the
+signature bytes on 8051 and AVR images (as many as the record ID has); PIC
+images answer a 14-bit device ID word whose comparison is not known yet,
+and the S3F9454, TP280x, CS8955 and MTV416 images get no `61`.
+
+eMMC (`ALGO_TSD`): the vendor sends the block, then `61`, which does not
+answer with an empty socket; the reply format and where the capacity comes
+from are not known without a card.
 
 After an operation the host pulses ACBUS7 (`82 00 80`) and resets the FTDI.
 
