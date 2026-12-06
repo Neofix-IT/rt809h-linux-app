@@ -1,5 +1,7 @@
-//! ENE KB9012 laptop embedded controller, programmed in circuit over its
-//! EDI (ENE debug interface) pins.
+//! ENE KB90xx laptop embedded controllers (KB9010, KB9012, KB9016, KB9018,
+//! KB9022, KB9026, KB9052), programmed in circuit over their EDI (ENE debug
+//! interface) pins. Only the KB9012 has been tried; the others share its
+//! flash controller and are checked against any ID they report.
 //!
 //! EDI is an SPI-like bus (mode 0, MSB first) that gives access to the EC's
 //! internal register space:
@@ -23,10 +25,9 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnePart {
     pub name: &'static str,
-    /// value of the hardware version register
-    pub hw_version: u8,
-    /// value of the EDI ID register
-    pub edi_id: u8,
+    /// expected hardware version and EDI ID registers; `None` where they are
+    /// not known (any answer is accepted and reported)
+    pub ids: Option<(u8, u8)>,
     pub size: u32,
     /// program page
     pub page: u32,
@@ -34,14 +35,25 @@ pub struct EnePart {
     pub sector: u32,
 }
 
-pub static PARTS: &[EnePart] = &[EnePart {
-    name: "KB9012",
-    hw_version: 0xC3,
-    edi_id: 0x04,
-    size: 128 * 1024,
-    page: 128,
-    sector: 128,
-}];
+const fn kb(name: &'static str, ids: Option<(u8, u8)>) -> EnePart {
+    EnePart {
+        name,
+        ids,
+        size: 128 * 1024,
+        page: 128,
+        sector: 128,
+    }
+}
+
+pub static PARTS: &[EnePart] = &[
+    kb("KB9012", Some((0xC3, 0x04))),
+    kb("KB9010", None),
+    kb("KB9016", None),
+    kb("KB9018", None),
+    kb("KB9022", None),
+    kb("KB9026", None),
+    kb("KB9052", None),
+];
 
 pub fn find(name: &str) -> Option<&'static EnePart> {
     let base = name.split(['@', ' ']).next().unwrap_or(name);
@@ -93,6 +105,9 @@ const READ_BATCH: u32 = 256;
 pub struct Edi<'a> {
     ftdi: &'a mut Ftdi,
     pxcfg: u8,
+    /// hardware version and EDI ID the EC reported
+    pub hw: u8,
+    pub edi_id: u8,
 }
 
 fn push_write(cmd: &mut Vec<u8>, addr: u16, value: u8) {
@@ -134,7 +149,12 @@ impl<'a> Edi<'a> {
     pub fn enter(ftdi: &'a mut Ftdi, part: &EnePart) -> Result<Self> {
         ftdi.write(&[0x86, CLK_DIV, 0x00, GPIO_LOW, CS_HIGH, DIR])?;
         std::thread::sleep(Duration::from_millis(5));
-        let mut e = Edi { ftdi, pxcfg: 0 };
+        let mut e = Edi {
+            ftdi,
+            pxcfg: 0,
+            hw: 0,
+            edi_id: 0,
+        };
         let hw = e.read(HW_VERSION).map_err(|_| {
             Error::Chip(
                 "The EC does not answer on EDI. Check the wiring and that the board is powered."
@@ -142,13 +162,24 @@ impl<'a> Edi<'a> {
             )
         })?;
         let id = e.read(EDI_ID)?;
-        if (hw, id) != (part.hw_version, part.edi_id) {
-            return Err(Error::Chip(format!(
-                "EC reports hardware version {hw:02X}, EDI ID {id:02X}; expected {:02X}/{:02X} \
-                 for {}",
-                part.hw_version, part.edi_id, part.name
-            )));
+        match part.ids {
+            Some((want_hw, want_id)) if (hw, id) != (want_hw, want_id) => {
+                return Err(Error::Chip(format!(
+                    "EC reports hardware version {hw:02X}, EDI ID {id:02X}; expected \
+                     {want_hw:02X}/{want_id:02X} for {}",
+                    part.name
+                )));
+            }
+            None if matches!(hw, 0x00 | 0xFF) => {
+                return Err(Error::Chip(format!(
+                    "EC reports hardware version {hw:02X}; no {} on EDI",
+                    part.name
+                )));
+            }
+            _ => {}
         }
+        e.hw = hw;
+        e.edi_id = id;
         e.pxcfg = e.read(PXCFG)?;
         e.write(PXCFG, e.pxcfg | PXCFG_8051_RESET)?;
         Ok(e)
@@ -328,5 +359,7 @@ mod tests {
         assert_eq!(parse(&[0x5F, 0x5F, 0x5F, 0x50]), None);
         assert_eq!(parse(&[0xFF, 0xFF, 0xFF, 0xFF]), None);
         assert!(find("KB9012@LQFP128").is_some());
+        assert_eq!(find("KB9022").unwrap().ids, None);
+        assert!(find("KB9542").is_none());
     }
 }
