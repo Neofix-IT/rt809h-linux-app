@@ -247,9 +247,11 @@ impl VendorChip {
                 (self.field(0x12e)?, self.field(0xac)?),
                 (self.field(0x12a)?, self.field(0x132).unwrap_or(0)),
             ];
+            // parts without EEPROM (PIC18F2410) end the buffer after the
+            // configuration bytes
             if parts
                 .iter()
-                .any(|&(a, n)| u64::from(a) + u64::from(n) > u64::from(size))
+                .any(|&(a, n)| n > 0 && u64::from(a) + u64::from(n) > u64::from(size))
             {
                 return None;
             }
@@ -951,5 +953,11 @@ mod tests {
         assert_eq!(&buf[0x30_0000..0x30_000E], &stream[0x8008..0x8016]);
         assert_eq!(&buf[0xF0_0000..], &stream[0x8016..]);
         assert_eq!(buf[0x8000], 0xFF);
+        let c = find("PIC18F2410@DIP28").unwrap();
+        let Some(Driver::Image(_, s)) = c.driver() else {
+            panic!("no image driver")
+        };
+        assert_eq!(s.size, 0x4000 + 8 + 14);
+        assert_eq!(s.place(vec![0; s.size as usize]).len(), 0x40_0000);
     }
 }
