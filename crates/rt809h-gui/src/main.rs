@@ -941,13 +941,18 @@ impl App {
         let idle = self.busy.is_none();
         let has_buf = self.buffer.is_some();
         let need_buf = "Open a file or read a chip first";
+        // parts the driver can only read (EPROM, parallel NAND, PLD)
+        let read_only = |erase| match self.chip.and_then(|c| c.driver()) {
+            Some(Driver::Image(i, _)) => rt809h_core::image::read_only_reason(i, erase),
+            _ => None,
+        };
         let tiles: [(&str, &str, bool, Option<&str>, u8); 5] = [
             ("Read", "Copy the chip into the buffer", false, None, 0),
             (
                 "Write",
                 "Erase and program the buffer",
                 true,
-                (!has_buf).then_some(need_buf),
+                read_only(false).or((!has_buf).then_some(need_buf)),
                 1,
             ),
             (
@@ -957,7 +962,7 @@ impl App {
                 (!has_buf).then_some(need_buf),
                 2,
             ),
-            ("Erase", "Erase the whole chip", true, None, 3),
+            ("Erase", "Erase the whole chip", true, read_only(true), 3),
             (
                 "Blank check",
                 "Check that the chip is empty",
