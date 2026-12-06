@@ -44,15 +44,60 @@ pub struct ItePart {
 const K: u32 = 1024;
 
 pub static PARTS: &[ItePart] = &[
-    ItePart { name: "IT8386E", id: Some([0x83, 0x86]), series: 8, size: 128 * K },
-    ItePart { name: "IT8586E", id: Some([0x85, 0x86]), series: 8, size: 128 * K },
-    ItePart { name: "IT8587E", id: Some([0x85, 0x87]), series: 8, size: 128 * K },
-    ItePart { name: "IT8987E", id: Some([0x89, 0x87]), series: 8, size: 128 * K },
-    ItePart { name: "IT8XXX_192KB(SMBUS)", id: None, series: 8, size: 192 * K },
-    ItePart { name: "IT8XXX_256KB(SMBUS)", id: None, series: 8, size: 256 * K },
-    ItePart { name: "IT5XXX(SMBUS)", id: None, series: 5, size: 128 * K },
-    ItePart { name: "IT5XXX_192KB(SMBUS)", id: None, series: 5, size: 192 * K },
-    ItePart { name: "IT5XXX_256KB(SMBUS)", id: None, series: 5, size: 256 * K },
+    ItePart {
+        name: "IT8386E",
+        id: Some([0x83, 0x86]),
+        series: 8,
+        size: 128 * K,
+    },
+    ItePart {
+        name: "IT8586E",
+        id: Some([0x85, 0x86]),
+        series: 8,
+        size: 128 * K,
+    },
+    ItePart {
+        name: "IT8587E",
+        id: Some([0x85, 0x87]),
+        series: 8,
+        size: 128 * K,
+    },
+    ItePart {
+        name: "IT8987E",
+        id: Some([0x89, 0x87]),
+        series: 8,
+        size: 128 * K,
+    },
+    ItePart {
+        name: "IT8XXX_192KB(SMBUS)",
+        id: None,
+        series: 8,
+        size: 192 * K,
+    },
+    ItePart {
+        name: "IT8XXX_256KB(SMBUS)",
+        id: None,
+        series: 8,
+        size: 256 * K,
+    },
+    ItePart {
+        name: "IT5XXX(SMBUS)",
+        id: None,
+        series: 5,
+        size: 128 * K,
+    },
+    ItePart {
+        name: "IT5XXX_192KB(SMBUS)",
+        id: None,
+        series: 5,
+        size: 192 * K,
+    },
+    ItePart {
+        name: "IT5XXX_256KB(SMBUS)",
+        id: None,
+        series: 5,
+        size: 256 * K,
+    },
 ];
 
 /// Part for a list name such as "IT8987E-BXA #ISP" (only the in-circuit
@@ -829,7 +874,11 @@ mod tests {
         d.write_flash(&part, &data, &mut p).unwrap();
         assert_eq!(d.read_flash(&part, &mut p).unwrap(), data);
         d.erase(&part, &mut p).unwrap();
-        assert!(d.read_flash(&part, &mut p).unwrap().iter().all(|&b| b == 0xFF));
+        assert!(d
+            .read_flash(&part, &mut p)
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0xFF));
         d.leave().unwrap();
     }
 
