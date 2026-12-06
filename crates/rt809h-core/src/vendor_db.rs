@@ -74,6 +74,14 @@ pub struct VendorChip {
     /// write buffer / page sizes from the part record (image families)
     pub buffer: u32,
     pub page: u32,
+    /// rail codes from the part record (logic level, control word, Vpp,
+    /// Vcc); 0 where the record keeps the default
+    pub level: u16,
+    pub ctrl: u16,
+    pub vpp: u16,
+    pub vcc: u16,
+    /// further record fields as `offset=value` pairs (hex, `;`-separated)
+    pub extra: &'static str,
 }
 
 /// What the native driver does with a part.
@@ -185,9 +193,33 @@ impl VendorChip {
                 if self.page > 0 {
                     s.page = self.page as u16;
                 }
+                self.apply_rails(&mut s);
                 Some(Driver::Image(self.algo, s))
             }
         }
+    }
+
+    /// A further field of the part record by its offset, if the record sets it.
+    pub fn field(&self, offset: u32) -> Option<u32> {
+        self.extra.split(';').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            (u32::from_str_radix(k, 16).ok()? == offset)
+                .then(|| u32::from_str_radix(v, 16).ok())
+                .flatten()
+        })
+    }
+
+    /// Apply the rail codes of the part record on top of an image profile.
+    /// The control word goes out one above the record value (`0x212` when
+    /// the record has none), the other rails as recorded (`0x294` where the
+    /// record keeps the default).
+    fn apply_rails(&self, s: &mut image::Setup) {
+        if self.level != 0 {
+            s.profile.level = self.level;
+        }
+        s.profile.ctrl = if self.ctrl != 0 { self.ctrl + 1 } else { 0x212 };
+        s.profile.vpp = if self.vpp != 0 { self.vpp } else { image::RAIL_DEFAULT };
+        s.profile.vcc = if self.vcc != 0 { self.vcc } else { image::RAIL_DEFAULT };
     }
 
     pub fn supported(&self) -> bool {
@@ -240,6 +272,10 @@ fn guess_voltage(id: u32) -> Voltage {
 
 static DATA: &str = include_str!("../data/vendor_chips.tsv");
 
+fn hex16(v: Option<&str>) -> u16 {
+    v.and_then(|v| u16::from_str_radix(v, 16).ok()).unwrap_or(0)
+}
+
 pub fn all() -> &'static [VendorChip] {
     static ALL: OnceLock<Vec<VendorChip>> = OnceLock::new();
     ALL.get_or_init(|| {
@@ -258,6 +294,11 @@ pub fn all() -> &'static [VendorChip] {
                     t_program: f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
                     buffer: f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
                     page: f.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+                    level: hex16(f.next()),
+                    ctrl: hex16(f.next()),
+                    vpp: hex16(f.next()),
+                    vcc: hex16(f.next()),
+                    extra: f.next().unwrap_or(""),
                 })
             })
             .chain(avr::all_parts().map(|p| VendorChip {
@@ -274,6 +315,11 @@ pub fn all() -> &'static [VendorChip] {
                 t_program: 0,
                 buffer: p.page as u32,
                 page: 0,
+                level: 0,
+                ctrl: 0,
+                vpp: 0,
+                vcc: 0,
+                extra: "",
             }))
             .collect()
     })
@@ -366,6 +412,21 @@ mod tests {
         );
         let a = find("ATmega328P").unwrap();
         assert!(matches!(a.driver(), Some(Driver::Avr(p, _)) if p.flash == 32768));
+        // EN29GL064B: page and buffer fields of the record reach the block
+        // exactly as the vendor software sent them
+        let gl = find("EN29GL064B@TSOP48").unwrap();
+        let Some(Driver::Image(_, s)) = gl.driver() else {
+            panic!("no image driver")
+        };
+        let want: [u8; 40] = [
+            0, 0, 0x80, 0, 0, 0, 0xc4, 0, 0x12, 2, 0x11, 2, 0x94, 2, 0x94, 2, 0, 0, 0, 0, 0xc8, 0,
+            0, 0, 0x20, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0x10, 0, 1, 0, 0, 0,
+        ];
+        assert_eq!(&s.params()[..40], &want);
+        // GAL16V8D: control word one above the record value, default Vcc
+        let g = find("GAL16V8D@PLCC20").unwrap();
+        assert_eq!((g.level, g.ctrl, g.vcc), (0x9B, 0x8C, 0));
+        assert_eq!(g.field(0x124), Some(0x14));
         let m = find("93C46").unwrap();
         assert_eq!(
             m.driver(),

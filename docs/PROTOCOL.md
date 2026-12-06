@@ -189,7 +189,8 @@ Microwire, MCUs, EPROM, eMMC, NAND, parallel EEPROM, PLD.
 
 Rail word 1 (logic level) is set per part by the vendor software, roughly
 `3.3 V - (code - 0xC2) * 0.05 V` (`0x9E` ≈ 5.1 V, `0xA8` ≈ 4.6 V, `0xC8` ≈ 3.0 V,
-`0xDC` ≈ 2.0 V). The part list does not carry it, so image profiles use the
-lowest level captured for that image. Parallel NAND additionally needs the
-page count (offset 0), page size and pages per block (u16 at 24 and 26) and
-further geometry bytes from offset 52; it is not implemented.
+`0xDC` ≈ 2.0 V). The part list carries the record's rail codes (`level`,
+`ctrl`, `vpp`, `vcc`). They go out as recorded, except the control word,
+which is sent one above the record value; a record without a control word
+gets `0x212`, and Vpp/Vcc default to `0x294`. NAND, eMMC, MCU and PLD rows
+also list the remaining record fields as `offset=value` pairs (`extra`).

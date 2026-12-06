@@ -23,6 +23,9 @@ pub const TAIL: [u8; 5] = tail(0xEE);
 const TAIL_RAILS: [u8; 5] = [0xCD; 5];
 const BLOCK: usize = 32 * 1024;
 
+/// Rail code the vendor software sends where a part record keeps the default.
+pub const RAIL_DEFAULT: u16 = 0x0294;
+
 pub const CMD_PARAMS: u8 = 0x52;
 pub const CMD_READ_ID: u8 = 0x61;
 pub const CMD_READ: u8 = 0x65;
