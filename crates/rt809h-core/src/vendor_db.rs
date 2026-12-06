@@ -237,14 +237,19 @@ impl VendorChip {
         let mut s = self.record_setup(size)?;
         s.config = self.field(0xa8).unwrap_or(0) as u16;
         s.size = size + u32::from(s.page) + u32::from(s.config);
-        s.tail[11] = self.field(0xac).unwrap_or(0) as u8;
-        s.id = image::PartId::from_word(self.id);
+        s.tail[15] = self.field(0xac).unwrap_or(0) as u8;
+        // 8051 and AVR images answer `61` with the signature bytes in record
+        // order; how the PIC images compare their device ID word is not known
+        if !self.algo.starts_with("ALGO_PIC") {
+            s.id = image::PartId::from_word(self.id);
+        }
         Some(Driver::Image(self.algo, s))
     }
 
     /// The parameter block as the part record sets it: capacity, timeouts,
-    /// buffer, page, block and bus fields, the flag bytes at 38, 39 and 42,
-    /// and bytes 48..64 copied from record bytes 0x12E..0x13E.
+    /// buffer, page, block and bus fields, the flag bytes at 38 and 39, and
+    /// bytes 40..64 copied from record bytes 0x126..0x13E (byte 42 one above
+    /// the record value).
     fn record_setup(&self, size: u32) -> Option<image::Setup> {
         if size == 0 {
             return None;
@@ -260,12 +265,22 @@ impl VendorChip {
         }
         s.page = u16::try_from(self.page).ok()?;
         s.block = self.field(0x118).unwrap_or(0) as u16;
-        s.bus = self.field(0x11a).unwrap_or(0x100) as u16;
+        // PIC records start with a bus field of 0, the others with 0x100
+        let bus = if self.algo.starts_with("ALGO_PIC") {
+            0
+        } else {
+            0x100
+        };
+        s.bus = self.field(0x11a).unwrap_or(bus) as u16;
         let byte = |o| self.field(o).unwrap_or(0) & 0xFF;
         // only the two low bits of 0x125 reach the block (GAL22V10D: 7 -> 3)
         s.profile.flags36 = 1 | byte(0x124) << 16 | (byte(0x125) & 3) << 24;
-        s.profile.flags40 = self.field(0x128).map_or(0, |v| ((v + 1) & 0xFF) << 16);
-        s.tail = self.record_bytes(0x12e);
+        let mut region = self.record_bytes::<4>(0x126);
+        if let Some(v) = self.field(0x128) {
+            region[2] = (v + 1) as u8;
+        }
+        s.profile.flags40 = u32::from_le_bytes(region);
+        s.tail = self.record_bytes(0x12a);
         self.apply_rails(&mut s);
         Some(s)
     }
@@ -663,6 +678,76 @@ mod tests {
                  80 00 00 40 00 01 00 02 10 00 10 00 01 00 2c 00 00 00 00 00 00 00 00 00 \
                  00 00 00 00 00 02 00 00 00 00 00 01 00 00 00 00",
                 16912,
+            ),
+            (
+                "PIC12F508",
+                "00 20 00 00 00 00 a0 00 8d 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 00 00 00 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                8192,
+            ),
+            (
+                "PIC12F683",
+                "00 44 00 00 00 00 a0 00 8d 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 00 00 00 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                17408,
+            ),
+            (
+                "PIC16F506@SOIC14",
+                "00 10 00 00 00 00 a0 00 8d 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 08 00 00 00 00 00 00 10 00 01 00 0e 03 00 08 00 00 00 00 00 00 \
+                 fe 0f 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                4096,
+            ),
+            (
+                "PIC16F54@SOIC18",
+                "00 08 00 00 00 00 c2 00 8d 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 04 00 00 00 00 00 00 10 00 01 00 12 01 00 04 00 00 00 00 00 00 \
+                 fe 07 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                2048,
+            ),
+            (
+                "PIC12F629@SOIC8",
+                "00 43 00 00 00 00 a0 00 8d 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 08 00 01 00 00 00 00 10 00 01 00 08 01 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                17152,
+            ),
+            (
+                "PIC12F629@SOIC8(ISP)",
+                "00 43 00 00 00 00 a0 00 8d 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 08 00 01 00 00 00 00 10 00 01 00 08 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                17152,
+            ),
+            (
+                "PIC16F648A@SOIC18",
+                "00 44 00 00 00 00 a0 00 8d 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 20 00 02 00 00 00 00 10 00 01 00 12 01 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                17408,
+            ),
+            (
+                "PIC16F648A@SOIC18(ISP)",
+                "00 44 00 00 00 00 a0 00 8d 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 20 00 02 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                17408,
+            ),
+            (
+                "S3F9454@DIP16",
+                "00 10 00 00 00 00 af 00 a1 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 10 02 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+                4096,
+            ),
+            (
+                "S3F9454@DIP16(ISP)",
+                "00 10 00 00 00 00 af 00 a1 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 10 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+                4096,
             ),
             (
                 "W78E365@PLCC44",

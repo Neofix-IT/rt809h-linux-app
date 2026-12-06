@@ -230,8 +230,9 @@ pub struct Setup {
     pub page: u16,
     /// configuration bytes after the EEPROM in a read (MCU fuses and lock bits)
     pub config: u16,
-    /// bytes 48..64 of the parameter block (geometry codes of some images)
-    pub tail: [u8; 16],
+    /// bytes 44..64 of the parameter block (geometry codes and address
+    /// limits of some images)
+    pub tail: [u8; 20],
     /// expected first ID bytes where the image reports them
     pub id: Option<PartId>,
 }
@@ -282,7 +283,7 @@ impl Setup {
             bus: 0x100,
             page: 0,
             config: 0,
-            tail: [0; 16],
+            tail: [0; 20],
             id: None,
         }
     }
@@ -330,7 +331,7 @@ impl Setup {
         put(34, &0x10u16.to_le_bytes());
         put(36, &p.flags36.to_le_bytes());
         put(40, &p.flags40.to_le_bytes());
-        put(48, &self.tail);
+        put(44, &self.tail);
         b
     }
 }
@@ -393,19 +394,28 @@ pub mod nand {
 /// Microcontrollers on their own logic images (8051, AVR, ...): read and
 /// verify of flash, data EEPROM and configuration bytes in one stream.
 pub mod mcu {
+    /// Images whose parameter block was checked against the vendor software.
+    pub const IMAGES: &[&str] = &[
+        "ALGO_AT89C2051",
+        "ALGO_AT89C52",
+        "ALGO_AT89C55WD",
+        "ALGO_AT89S8253",
+        "ALGO_ATMEL_ATMEGA",
+        "ALGO_PIC12F508",
+        "ALGO_PIC12F683",
+        "ALGO_PIC16F527",
+        "ALGO_PIC16F54",
+        "ALGO_PIC16F616",
+        "ALGO_PIC16F648A",
+        "ALGO_S3F9454",
+        "ALGO_W78E65",
+        "ALGO_W78E65_40",
+        "ALGO_W79E632",
+        "ALGO_W79E632_40",
+    ];
+
     pub fn is_image(image: &str) -> bool {
-        matches!(
-            image,
-            "ALGO_AT89C2051"
-                | "ALGO_AT89C52"
-                | "ALGO_AT89C55WD"
-                | "ALGO_AT89S8253"
-                | "ALGO_ATMEL_ATMEGA"
-                | "ALGO_W78E65"
-                | "ALGO_W78E65_40"
-                | "ALGO_W79E632"
-                | "ALGO_W79E632_40"
-        )
+        IMAGES.contains(&image)
     }
 }
 
