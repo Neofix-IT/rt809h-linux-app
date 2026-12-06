@@ -225,12 +225,48 @@ pub struct Setup {
     pub block: u16,
     /// bus field (`0x100` unless the record sets it; NAND: bus width code)
     pub bus: u16,
-    /// page / sector field of the part record (0 for most parts)
+    /// page / sector field of the part record (0 for most parts; MCU:
+    /// data EEPROM bytes after the flash)
     pub page: u16,
+    /// configuration bytes after the EEPROM in a read (MCU fuses and lock bits)
+    pub config: u16,
     /// bytes 48..64 of the parameter block (geometry codes of some images)
     pub tail: [u8; 16],
-    /// expected first ID bytes (maker, device) where the image reports them
-    pub id: Option<[u8; 2]>,
+    /// expected first ID bytes where the image reports them
+    pub id: Option<PartId>,
+}
+
+/// Up to four ID bytes an image reads back first in its `61` answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartId {
+    bytes: [u8; 4],
+    len: u8,
+}
+
+impl PartId {
+    /// The ID bytes, or `None` for an empty (all zero) or too long ID.
+    pub fn new(id: &[u8]) -> Option<Self> {
+        if id.is_empty() || id.len() > 4 || id.iter().all(|&b| b == 0) {
+            return None;
+        }
+        let mut bytes = [0; 4];
+        bytes[..id.len()].copy_from_slice(id);
+        Some(PartId {
+            bytes,
+            len: id.len() as u8,
+        })
+    }
+
+    /// The significant bytes of a big-endian ID word (`0x1E52FF` -> 1E 52 FF).
+    pub fn from_word(id: u32) -> Option<Self> {
+        let b = id.to_be_bytes();
+        let skip = b.iter().take_while(|&&x| x == 0).count();
+        Self::new(&b[skip.min(2)..])
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len as usize]
+    }
 }
 
 impl Setup {
@@ -245,6 +281,7 @@ impl Setup {
             block: 0,
             bus: 0x100,
             page: 0,
+            config: 0,
             tail: [0; 16],
             id: None,
         }
@@ -289,7 +326,8 @@ impl Setup {
         put(26, &self.block.to_le_bytes());
         put(28, &self.bus.to_le_bytes());
         put(30, &self.page.to_le_bytes());
-        put(32, &0x10_0000u32.to_le_bytes());
+        put(32, &self.config.to_le_bytes());
+        put(34, &0x10u16.to_le_bytes());
         put(36, &p.flags36.to_le_bytes());
         put(40, &p.flags40.to_le_bytes());
         put(48, &self.tail);
@@ -349,6 +387,25 @@ pub mod nand {
         ["ALGO_NAND_", "ALGO_ONENAND_", "ALGO_MUXONENAND_"]
             .iter()
             .any(|p| image.starts_with(p))
+    }
+}
+
+/// Microcontrollers on their own logic images (8051, AVR, ...): read and
+/// verify of flash, data EEPROM and configuration bytes in one stream.
+pub mod mcu {
+    pub fn is_image(image: &str) -> bool {
+        matches!(
+            image,
+            "ALGO_AT89C2051"
+                | "ALGO_AT89C52"
+                | "ALGO_AT89C55WD"
+                | "ALGO_AT89S8253"
+                | "ALGO_ATMEL_ATMEGA"
+                | "ALGO_W78E65"
+                | "ALGO_W78E65_40"
+                | "ALGO_W79E632"
+                | "ALGO_W79E632_40"
+        )
     }
 }
 
@@ -584,6 +641,11 @@ pub fn read_only_reason(image: &str, erase: bool) -> Option<&'static str> {
         )
     } else if pld::is_image(image) {
         Some("Erasing and programming PLDs is not supported yet; reading and verifying work")
+    } else if mcu::is_image(image) {
+        Some(
+            "Erasing and programming this microcontroller is not supported yet; reading \
+             and verifying work",
+        )
     } else {
         None
     }

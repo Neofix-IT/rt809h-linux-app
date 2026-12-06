@@ -178,7 +178,10 @@ impl VendorChip {
             }
             Family::Spi | Family::I2c | Family::OneWire => None,
             Family::Nand if image::nand::is_image(self.algo) => self.nand_setup(size32),
-            Family::Pld if image::pld::is_image(self.algo) => self.record_setup(size32),
+            Family::Pld if image::pld::is_image(self.algo) => self
+                .record_setup(size32)
+                .map(|s| Driver::Image(self.algo, s)),
+            Family::Mcu if image::mcu::is_image(self.algo) => self.mcu_setup(size32),
             _ => {
                 let size = match self.family {
                     Family::Microwire => image::microwire::size_from_name(self.name)?,
@@ -217,26 +220,32 @@ impl VendorChip {
     /// page count, page size (spare area included), pages per block, bus
     /// code and two geometry codes from the part record.
     fn nand_setup(&self, size: u32) -> Option<Driver> {
-        if size == 0 || self.buffer == 0 {
+        if self.buffer == 0 {
             return None;
         }
-        let mut s = image::Setup::new(image::profile_or_generic(self.algo), size, 0, 0);
+        let mut s = self.record_setup(size)?;
         s.count = size / self.buffer;
-        s.buffer = u16::try_from(self.buffer).ok()?;
         s.block = self.field(0x118)? as u16;
-        s.bus = self.field(0x11a).unwrap_or(0x100) as u16;
-        s.tail[4] = self.field(0x132).unwrap_or(0) as u8;
-        s.tail[5..7].copy_from_slice(&(self.field(0x133).unwrap_or(0) as u16).to_le_bytes());
-        let id = ((self.id >> 16) as u16).to_be_bytes();
-        s.id = (id != [0, 0]).then_some(id);
-        self.apply_rails(&mut s);
+        s.id = image::PartId::new(&((self.id >> 16) as u16).to_be_bytes());
         Some(Driver::Image(self.algo, s))
     }
 
-    /// Parts whose whole parameter block comes from the record (PLDs): the
-    /// capacity (PLD: fuse count, one byte per fuse), timeouts and buffer,
-    /// plus the flag bytes at 38, 39, 42 and 63.
-    fn record_setup(&self, size: u32) -> Option<Driver> {
+    /// Microcontrollers on their logic images. A read streams the flash, then
+    /// the data EEPROM (record page field) and the configuration bytes
+    /// (fuses, lock bits; record 0xA8).
+    fn mcu_setup(&self, size: u32) -> Option<Driver> {
+        let mut s = self.record_setup(size)?;
+        s.config = self.field(0xa8).unwrap_or(0) as u16;
+        s.size = size + u32::from(s.page) + u32::from(s.config);
+        s.tail[11] = self.field(0xac).unwrap_or(0) as u8;
+        s.id = image::PartId::from_word(self.id);
+        Some(Driver::Image(self.algo, s))
+    }
+
+    /// The parameter block as the part record sets it: capacity, timeouts,
+    /// buffer, page, block and bus fields, the flag bytes at 38, 39 and 42,
+    /// and bytes 48..64 copied from record bytes 0x12E..0x13E.
+    fn record_setup(&self, size: u32) -> Option<image::Setup> {
         if size == 0 {
             return None;
         }
@@ -249,13 +258,46 @@ impl VendorChip {
         if self.buffer > 0 {
             s.buffer = u16::try_from(self.buffer).ok()?;
         }
+        s.page = u16::try_from(self.page).ok()?;
+        s.block = self.field(0x118).unwrap_or(0) as u16;
+        s.bus = self.field(0x11a).unwrap_or(0x100) as u16;
         let byte = |o| self.field(o).unwrap_or(0) & 0xFF;
         // only the two low bits of 0x125 reach the block (GAL22V10D: 7 -> 3)
         s.profile.flags36 = 1 | byte(0x124) << 16 | (byte(0x125) & 3) << 24;
         s.profile.flags40 = self.field(0x128).map_or(0, |v| ((v + 1) & 0xFF) << 16);
-        s.tail[15] = byte(0x13d) as u8;
+        s.tail = self.record_bytes(0x12e);
         self.apply_rails(&mut s);
-        Some(Driver::Image(self.algo, s))
+        Some(s)
+    }
+
+    /// Record bytes `from..from + N` as the extra fields set them. A field
+    /// covers as many bytes as its value needs, so a later field at the next
+    /// offset (NAND 0x132 and 0x133) keeps its own bytes.
+    fn record_bytes<const N: usize>(&self, from: u32) -> [u8; N] {
+        let mut fields: Vec<(u32, u32)> = self
+            .extra
+            .split(';')
+            .filter_map(|kv| {
+                let (k, v) = kv.split_once('=')?;
+                Some((
+                    u32::from_str_radix(k, 16).ok()?,
+                    u32::from_str_radix(v, 16).ok()?,
+                ))
+            })
+            .collect();
+        fields.sort_unstable();
+        let mut out = [0u8; N];
+        for (off, v) in fields {
+            let n = (4 - v.leading_zeros() as usize / 8).max(1);
+            for (i, &b) in v.to_le_bytes()[..n].iter().enumerate() {
+                if let Some(at) = (off + i as u32).checked_sub(from) {
+                    if let Some(slot) = out.get_mut(at as usize) {
+                        *slot = b;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Apply the rail codes of the part record on top of an image profile.
@@ -546,7 +588,7 @@ mod tests {
         let Some(Driver::Image(_, s)) = n.driver() else {
             unreachable!()
         };
-        assert_eq!(s.id, Some([0xAD, 0x76]));
+        assert_eq!(s.id.unwrap().bytes(), [0xAD, 0x76]);
         assert!(!image::writable(n.algo));
     }
 
@@ -565,6 +607,12 @@ mod tests {
                  08 00 00 00 00 01 00 00 00 00 10 00 01 00 18 03 00 00 6f 00 00 00 00 00 \
                  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 05",
             ),
+            (
+                "ATF22V10C(UES)@PLCC28",
+                "05 17 00 00 00 00 9b 00 8d 00 11 02 94 02 94 02 a0 00 00 00 41 00 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 18 03 00 00 8d 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 07",
+            ),
         ] {
             let c = find(name).unwrap();
             let Some(Driver::Image(_, s)) = c.driver() else {
@@ -574,5 +622,92 @@ mod tests {
             assert_eq!(&b[..64], &hex(want)[..], "{name}");
             assert!(b[64..].iter().all(|&x| x == 0), "{name}");
         }
+    }
+
+    #[test]
+    fn mcu_blocks_match_capture() {
+        // parameter blocks and read lengths (flash + EEPROM + configuration
+        // bytes) of the vendor software for these parts
+        for (name, want, len) in [
+            (
+                "AT89C2051@SOIC20",
+                "00 08 00 00 00 00 9e 00 8d 00 11 02 94 02 94 02 00 00 00 00 d0 07 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                2048,
+            ),
+            (
+                "AT89C52@PLCC44(2DIP40)",
+                "00 20 00 00 00 00 9e 00 8d 00 11 02 94 02 94 02 00 00 00 00 d0 07 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                8192,
+            ),
+            (
+                "AT89C55WD@PLCC44(2DIP40)",
+                "00 50 00 00 00 00 9e 00 8d 00 11 02 94 02 94 02 00 00 00 00 d0 07 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                20480,
+            ),
+            (
+                "AT89S8253@PLCC44(2DIP40)",
+                "00 30 00 00 00 00 9e 00 8d 00 11 02 94 02 94 02 00 00 00 00 d0 07 00 00 \
+                 08 00 00 00 00 01 40 08 01 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                14401,
+            ),
+            (
+                "ATMEGA164@TQPF44",
+                "00 40 00 00 00 00 9b 00 8d 00 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 80 00 00 40 00 01 00 02 10 00 10 00 01 00 2c 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 02 00 00 00 00 00 01 00 00 00 00",
+                16912,
+            ),
+            (
+                "W78E365@PLCC44",
+                "00 10 01 00 00 00 a0 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 08 00 00 00 00 01 00 00 01 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                69633,
+            ),
+            (
+                "W78E365@PLCC44(2DIP40)",
+                "00 10 01 00 00 00 a0 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 08 00 00 00 00 01 00 00 01 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                69633,
+            ),
+            (
+                "W79E532@PLCC44",
+                "00 10 02 00 00 00 a0 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 08 00 00 00 00 01 00 00 01 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                135169,
+            ),
+            (
+                "W79E532@PLCC44(2DIP40)",
+                "00 10 02 00 00 00 a0 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 08 00 00 00 00 01 00 00 01 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00",
+                135169,
+            ),
+        ] {
+            let c = find(name).unwrap();
+            let Some(Driver::Image(_, s)) = c.mcu_setup(c.size as u32) else {
+                panic!("{name}: no image driver")
+            };
+            let b = s.params();
+            assert_eq!(&b[..64], &hex(want)[..], "{name}");
+            assert!(b[64..].iter().all(|&x| x == 0), "{name}");
+            assert_eq!(s.size, len, "{name}");
+            assert!(image::mcu::is_image(c.algo), "{name}");
+        }
+        let c = find("AT89C52@PLCC44(2DIP40)").unwrap();
+        let Some(Driver::Image(_, s)) = c.driver() else {
+            panic!("no image driver")
+        };
+        assert_eq!(s.id.unwrap().bytes(), [0x1E, 0x52, 0xFF]);
+        assert!(!image::writable(c.algo));
     }
 }

@@ -365,10 +365,11 @@ impl Programmer {
                 )
             }
             Driver::Image(i, s) if s.id.is_some() => {
-                let want = s.id.unwrap_or_default();
+                let want = s.id.unwrap();
+                let want = want.bytes();
                 let got = self.with_image(i, &s, |m| m.image_read_id(s.tail()))?;
-                let id = &got[..5];
-                if id[..2] == want {
+                let id = &got[..want.len().max(5)];
+                if id[..want.len()] == *want {
                     format!("ID {} matches ({} bytes)", hex_bytes(id), s.size)
                 } else if id.iter().all(|&b| b == 0xFF) || id.iter().all(|&b| b == 0) {
                     return Err(Error::Chip(
@@ -376,10 +377,9 @@ impl Programmer {
                     ));
                 } else {
                     return Err(Error::Chip(format!(
-                        "chip ID {} does not match the selected part ({:02X} {:02X})",
+                        "chip ID {} does not match the selected part ({})",
                         hex_bytes(id),
-                        want[0],
-                        want[1]
+                        hex_bytes(want)
                     )));
                 }
             }
