@@ -114,6 +114,12 @@ impl Mcu {
         Ok(self.ftdi.read_exact(1)?[0])
     }
 
+    /// ID read of the active image (`61`): 256 bytes, ID bytes first.
+    pub fn image_read_id(&mut self, tail: [u8; 5]) -> Result<Vec<u8>> {
+        self.command(CMD_READ_ID, 0x00, 0x00, tail)?;
+        self.ftdi.read_exact(256)
+    }
+
     /// Stream `len` bytes for a read-type command.
     pub fn image_read(
         &mut self,
@@ -207,12 +213,24 @@ pub struct Profile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Setup {
     pub profile: Profile,
+    /// bytes a whole-chip read streams
     pub size: u32,
+    /// capacity field of the parameter block (bytes; NAND: pages)
+    pub count: u32,
     pub t_erase: u32,
     pub t_program: u32,
-    pub buffer: u32,
+    /// buffer field (NAND: page size including the spare area)
+    pub buffer: u16,
+    /// pages per block (NAND)
+    pub block: u16,
+    /// bus field (`0x100` unless the record sets it; NAND: bus width code)
+    pub bus: u16,
     /// page / sector field of the part record (0 for most parts)
     pub page: u16,
+    /// bytes 48..64 of the parameter block (geometry codes of some images)
+    pub tail: [u8; 16],
+    /// expected first ID bytes (maker, device) where the image reports them
+    pub id: Option<[u8; 2]>,
 }
 
 impl Setup {
@@ -220,10 +238,15 @@ impl Setup {
         Setup {
             profile,
             size,
+            count: size,
             t_erase,
             t_program,
             buffer: 8,
+            block: 0,
+            bus: 0x100,
             page: 0,
+            tail: [0; 16],
+            id: None,
         }
     }
 
@@ -250,7 +273,7 @@ impl Setup {
         let p = &self.profile;
         let mut b = [0u8; 256];
         let mut put = |o: usize, v: &[u8]| b[o..o + v.len()].copy_from_slice(v);
-        put(0, &self.size.to_le_bytes());
+        put(0, &self.count.to_le_bytes());
         for (o, v) in [
             (6, p.level),
             (8, p.ctrl),
@@ -263,11 +286,13 @@ impl Setup {
         put(16, &self.t_erase.to_le_bytes());
         put(20, &self.t_program.to_le_bytes());
         put(24, &self.buffer.to_le_bytes());
-        put(28, &0x100u16.to_le_bytes());
+        put(26, &self.block.to_le_bytes());
+        put(28, &self.bus.to_le_bytes());
         put(30, &self.page.to_le_bytes());
         put(32, &0x10_0000u32.to_le_bytes());
         put(36, &p.flags36.to_le_bytes());
         put(40, &p.flags40.to_le_bytes());
+        put(48, &self.tail);
         b
     }
 }
@@ -316,6 +341,23 @@ pub mod nor {
             t_program,
         )
     }
+}
+
+/// Parallel NAND flash on the `ALGO_NAND_*` / `ALGO_ONENAND_*` images.
+pub mod nand {
+    pub fn is_image(image: &str) -> bool {
+        ["ALGO_NAND_", "ALGO_ONENAND_", "ALGO_MUXONENAND_"]
+            .iter()
+            .any(|p| image.starts_with(p))
+    }
+}
+
+/// Profile for images without a captured one: the rails come from the part
+/// record, the remaining fields are the same for every captured image.
+pub const GENERIC: Profile = p(0x00C2, 0x0212, 0x0294, 0x0294, 0x1, 0x0, 0xEE);
+
+pub fn profile_or_generic(image: &str) -> Profile {
+    profile(image).unwrap_or(GENERIC)
 }
 
 /// Profile of a logic image, as the vendor software programs it for every
@@ -506,11 +548,35 @@ pub fn verified(image: &str) -> bool {
 }
 
 /// UV/OTP EPROM images: the programming voltage differs per part and is not
-/// part of the captured profile, so these parts are read-only here.
+/// part of the captured profile, so these parts are read-only here. NAND
+/// images are read-only until their erase and program flows are captured.
 pub fn writable(image: &str) -> bool {
-    !["ALGO_M27", "ALGO_AM27", "ALGO_W27", "ALGO_MX27", "ALGO_27_"]
+    !is_eprom(image) && !nand::is_image(image)
+}
+
+fn is_eprom(image: &str) -> bool {
+    ["ALGO_M27", "ALGO_AM27", "ALGO_W27", "ALGO_MX27", "ALGO_27_"]
         .iter()
         .any(|p| image.starts_with(p))
+}
+
+/// Why programming / erasing a part on this image is refused, if it is.
+pub fn read_only_reason(image: &str, erase: bool) -> Option<&'static str> {
+    if is_eprom(image) {
+        Some(if erase {
+            "EPROMs are erased with UV light"
+        } else {
+            "Programming EPROMs is not supported (the programming voltage of each part is \
+             not known); reading and verifying work"
+        })
+    } else if nand::is_image(image) {
+        Some(
+            "Erasing and programming parallel NAND is not supported yet; reading and \
+             verifying work",
+        )
+    } else {
+        None
+    }
 }
 
 /// True if the image file can be found (does not touch the hardware).

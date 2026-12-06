@@ -152,29 +152,46 @@ chip operations are executed by the MCU:
 | `7A` | → size, ← `AA 55` | program the chip |
 | `85` | ← 1 (`AA`) | erase the whole chip; the answer comes when the erase finishes or the part's erase timeout (units of 10 ms) runs out |
 
-Parameter block (little endian), first 40 bytes; the rest is zero in the
-captures. The rail words repeat the `56` table; the other fields come from
-the part record or are fixed per logic image.
+Parameter block (little endian); bytes not listed are zero in every
+capture so far. Apart from the fixed values, every field comes from the part
+record (see "Part list"); `image::PROFILES` keeps the two flag words per
+image and fallback rails.
 
-| offset | source | 93C46 | SST39SF040 | 28F320 (16-bit) | EN29GL064B (8-bit) |
-|--------|--------|-------|------------|-----------------|--------------------|
-| 0 u32 | capacity | `0x80` | `0x80000` | `0x200000` | `0x800000` |
-| 6 u16 | rail word 1 (logic level) | `0x9E` | `0xA8` | `0xC4` | `0xC4` |
-| 8 u16 | rail word 2 | `0x212` | `0x212` | `0x8D` | `0x212` |
-| 10 u16 | rail word 3 | `0x211` | `0x211` | `0x211` | `0x211` |
-| 12 u16 | rail word 15 (Vpp) | `0x294` | `0x294` | `0x294` | `0x294` |
-| 14 u16 | rail word 18 (Vcc) | `0x294` | `0x258` | `0x294` | `0x294` |
-| 16 u32 | erase timeout | 0 | 50000 | 65000 | 0 |
-| 20 u32 | program timeout | 0 | 500 | 1000 | 200 |
-| 24 u32 | write buffer | 8 | 8 | 8 | 32 |
-| 28 u16 | page | 0x100 | 0x100 | 0x100 | 0x100 |
-| 30 u16 | image flag | 0 | 0 | 0 | 1 |
-| 32 u32 | fixed | 0x100000 | 0x100000 | 0x100000 | 0x100000 |
-| 36 u32 | image flag | 1 | 1 | 0x80000001 | 1 |
+| offset | field |
+|--------|-------|
+| 0 u32 | capacity in bytes (NAND: number of pages) |
+| 6, 8, 10, 12, 14 u16 | rail words 1, 2, 3, 15, 18 (level, control, `0x211`, Vpp, Vcc) |
+| 16 u32 | erase timeout (units of 10 ms) |
+| 20 u32 | program timeout |
+| 24 u16 | write buffer, 8 by default (NAND: page size including the spare area) |
+| 26 u16 | NAND: pages per block |
+| 28 u16 | `0x100` by default (NAND: bus code, 0/1/2) |
+| 30 u16 | page / sector size (e.g. `0x100` on 29GL parts) |
+| 32 u32 | `0x100000` |
+| 36 u32 | flags (byte 36 = 1; byte 39 `0x80` on some 16-bit NOR) |
+| 40 u32 | flags (EPROM images: byte 42) |
+| 52 u8, 53 u16 | NAND: two geometry codes of the part record (`01`, `0x210` on most parts) |
 
-The per-image values (rail words 1/2/15/18 and the two flags) are kept in
-`image::PROFILES`; capacity, timeouts, buffer and page come from the part
-list.
+Captured blocks:
+
+| offset | 93C46 | SST39SF040 | 28F320 (16-bit) | EN29GL064B (8-bit) | H27U518S2C (NAND) |
+|--------|-------|------------|-----------------|--------------------|-------------------|
+| 0 | `0x80` | `0x80000` | `0x200000` | `0x800000` | `0x20000` |
+| 6 | `0x9E` | `0xA8` | `0xC4` | `0xC4` | `0xC4` |
+| 8 | `0x212` | `0x212` | `0x8D` | `0x212` | `0x212` |
+| 14 | `0x294` | `0x258` | `0x294` | `0x294` | `0x294` |
+| 16 | 0 | 50000 | 65000 | 0 | 0 |
+| 20 | 0 | 500 | 1000 | 200 | 0 |
+| 24 | 8 | 8 | 8 | 32 | `0x210` (528) |
+| 26 | 0 | 0 | 0 | 0 | 32 |
+| 28 | `0x100` | `0x100` | `0x100` | `0x100` | 1 |
+| 30 | 0 | 0 | 0 | `0x100` | 0 |
+| 36 | 1 | 1 | `0x80000001` | 1 | 1 |
+| 52 | 0 | 0 | 0 | 0 | `01 10 02` |
+
+Parallel NAND reads stream every page with its spare area (`65`); `61`
+answers the ID bytes first (all `FF` with an empty socket). Erase and
+program flows of the NAND images are not captured yet.
 
 After an operation the host pulses ACBUS7 (`82 00 80`) and resets the FTDI.
 

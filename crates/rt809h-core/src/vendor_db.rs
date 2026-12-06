@@ -177,6 +177,7 @@ impl VendorChip {
                 i2c::size_from_name(self.name).map(Driver::I2c)
             }
             Family::Spi | Family::I2c | Family::OneWire => None,
+            Family::Nand if image::nand::is_image(self.algo) => self.nand_setup(size32),
             _ => {
                 let size = match self.family {
                     Family::Microwire => image::microwire::size_from_name(self.name)?,
@@ -190,7 +191,7 @@ impl VendorChip {
                     self.t_program,
                 );
                 if self.buffer > 0 {
-                    s.buffer = self.buffer;
+                    s.buffer = u16::try_from(self.buffer).ok()?;
                 }
                 if self.page > 0 {
                     s.page = self.page as u16;
@@ -209,6 +210,26 @@ impl VendorChip {
                 .then(|| u32::from_str_radix(v, 16).ok())
                 .flatten()
         })
+    }
+
+    /// Parallel NAND on a NAND logic image: the parameter block carries the
+    /// page count, page size (spare area included), pages per block, bus
+    /// code and two geometry codes from the part record.
+    fn nand_setup(&self, size: u32) -> Option<Driver> {
+        if size == 0 || self.buffer == 0 {
+            return None;
+        }
+        let mut s = image::Setup::new(image::profile_or_generic(self.algo), size, 0, 0);
+        s.count = size / self.buffer;
+        s.buffer = u16::try_from(self.buffer).ok()?;
+        s.block = self.field(0x118)? as u16;
+        s.bus = self.field(0x11a).unwrap_or(0x100) as u16;
+        s.tail[4] = self.field(0x132).unwrap_or(0) as u8;
+        s.tail[5..7].copy_from_slice(&(self.field(0x133).unwrap_or(0) as u16).to_le_bytes());
+        let id = ((self.id >> 16) as u16).to_be_bytes();
+        s.id = (id != [0, 0]).then_some(id);
+        self.apply_rails(&mut s);
+        Some(Driver::Image(self.algo, s))
     }
 
     /// Apply the rail codes of the part record on top of an image profile.
@@ -449,5 +470,57 @@ mod tests {
             m.driver(),
             Some(Driver::Image("ALGO_93_3_16", image::microwire::setup(128)))
         );
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        s.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn nand_blocks_match_capture() {
+        // parameter blocks the vendor software sent for these parts
+        for (name, want) in [
+            (
+                "H27U518S2CTR@TSOP48",
+                "00 00 02 00 00 00 c4 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 10 02 20 00 01 00 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 01 10 02 00",
+            ),
+            (
+                "NAND01GW3B2BN@TSOP48",
+                "00 00 01 00 00 00 c4 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 40 08 40 00 00 00 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 01 10 02 00",
+            ),
+            (
+                "KFG1216U2A@BGA63",
+                "00 80 00 00 00 00 c0 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 40 08 40 00 01 00 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 04 10 02 00",
+            ),
+            (
+                "NM1281KSLAXAJ@BGA162",
+                "00 00 02 00 00 00 dc 00 12 02 11 02 94 02 68 01 00 00 00 00 00 00 00 00 \
+                 80 08 40 00 02 00 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 08 20 02 00",
+            ),
+        ] {
+            let c = find(name).unwrap();
+            let Some(Driver::Image(_, s)) = c.driver() else {
+                panic!("{name}: no image driver")
+            };
+            let b = s.params();
+            assert_eq!(&b[..56], &hex(want)[..], "{name}");
+            assert!(b[56..].iter().all(|&x| x == 0), "{name}");
+            assert_eq!(s.size as u64, c.size, "{name}");
+        }
+        let n = find("H27U518S2CTR@TSOP48").unwrap();
+        let Some(Driver::Image(_, s)) = n.driver() else {
+            unreachable!()
+        };
+        assert_eq!(s.id, Some([0xAD, 0x76]));
+        assert!(!image::writable(n.algo));
     }
 }

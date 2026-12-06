@@ -364,6 +364,25 @@ impl Programmer {
                     n.geometry.pages, n.geometry.page, n.voltage
                 )
             }
+            Driver::Image(i, s) if s.id.is_some() => {
+                let want = s.id.unwrap_or_default();
+                let got = self.with_image(i, &s, |m| m.image_read_id(s.tail()))?;
+                let id = &got[..5];
+                if id[..2] == want {
+                    format!("ID {} matches ({} bytes)", hex_bytes(id), s.size)
+                } else if id.iter().all(|&b| b == 0xFF) || id.iter().all(|&b| b == 0) {
+                    return Err(Error::Chip(
+                        "no answer to the ID read; check the chip and its adapter".into(),
+                    ));
+                } else {
+                    return Err(Error::Chip(format!(
+                        "chip ID {} does not match the selected part ({:02X} {:02X})",
+                        hex_bytes(id),
+                        want[0],
+                        want[1]
+                    )));
+                }
+            }
             Driver::Image(i, s) => {
                 crate::image::find_image(i)?;
                 format!(
@@ -458,8 +477,8 @@ impl Programmer {
                 Ok(())
             }
             Driver::Image(i, _) if !crate::image::writable(i) => Err(Error::Chip(
-                "Programming EPROMs is not supported (the programming voltage of each part is \
-                 not known); reading and verifying work"
+                crate::image::read_only_reason(i, false)
+                    .unwrap_or_default()
                     .into(),
             )),
             Driver::Image(i, s) => {
@@ -507,9 +526,11 @@ impl Programmer {
                 }
                 Ok(())
             }
-            Driver::Image(i, _) if !crate::image::writable(i) => {
-                Err(Error::Chip("EPROMs are erased with UV light".into()))
-            }
+            Driver::Image(i, _) if !crate::image::writable(i) => Err(Error::Chip(
+                crate::image::read_only_reason(i, true)
+                    .unwrap_or_default()
+                    .into(),
+            )),
             Driver::Image(i, s) => self.image_chip_erase(i, &s, progress),
             Driver::Ene(p) => self.with_ene(p, |e| e.erase(p, progress)),
             Driver::Ite(p) => self.with_ite(p, |d| d.erase(p, progress)),
@@ -901,6 +922,10 @@ impl Programmer {
         use crate::image::microwire as mw;
         self.image_chip_write(mw::IMAGE, &mw::setup(data.len() as u32), data, progress)
     }
+}
+
+fn hex_bytes(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ")
 }
 
 /// Compare two buffers, returning the first differing offset.
