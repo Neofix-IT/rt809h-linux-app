@@ -385,7 +385,7 @@ fn run(cli: Cli) -> Result<()> {
                 .into_iter()
                 .filter(|c| *all || c.supported())
             {
-                let size = c.driver().map(|d| d.size()).unwrap_or(c.size);
+                let size = c.driver().map(|d| d.size() as u64).unwrap_or(c.size);
                 println!(
                     "{:<20} {:<28} {:<18} {:>9}{}",
                     c.maker,

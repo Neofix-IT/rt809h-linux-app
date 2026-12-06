@@ -63,7 +63,8 @@ pub struct VendorChip {
     pub family: Family,
     pub maker: &'static str,
     pub name: &'static str,
-    pub size: u32,
+    /// capacity in bytes (NAND: pages including the spare area)
+    pub size: u64,
     pub id: u32,
     /// programming algorithm reference (logic image name for families that
     /// need one)
@@ -144,6 +145,7 @@ impl VendorChip {
                 return Some(Driver::Avr(p, avr::Memory::Flash));
             }
         }
+        let size32 = u32::try_from(self.size).unwrap_or(0);
         match self.family {
             Family::Spi
                 if ["25_", "ALGO_25_", "ALGO_SPI_1_OTP", "S25FL_"]
@@ -156,7 +158,7 @@ impl VendorChip {
             }
             Family::Spi if self.algo == "ALGO_SPINAND_1" => {
                 let ecc = self.name.contains("(ECC_EN)");
-                let geometry = spi_nand::NandGeometry::from_raw(self.size, self.buffer, ecc)?;
+                let geometry = spi_nand::NandGeometry::from_raw(size32, self.buffer, ecc)?;
                 let id = [(self.id >> 8) as u8, self.id as u8];
                 Some(Driver::SpiNand(SpiNandPart {
                     geometry,
@@ -169,7 +171,7 @@ impl VendorChip {
                 }))
             }
             Family::Spi if self.algo.starts_with("SPI_95") => spi_eeprom::size_from_name(self.name)
-                .or((self.size > 0).then_some(self.size))
+                .or((size32 > 0).then_some(size32))
                 .map(Driver::SpiEeprom),
             Family::I2c if self.algo.starts_with("24_") => {
                 i2c::size_from_name(self.name).map(Driver::I2c)
@@ -178,7 +180,7 @@ impl VendorChip {
             _ => {
                 let size = match self.family {
                     Family::Microwire => image::microwire::size_from_name(self.name)?,
-                    _ if self.size > 0 => self.size,
+                    _ if size32 > 0 => size32,
                     _ => return None,
                 };
                 let mut s = image::Setup::new(
@@ -218,8 +220,16 @@ impl VendorChip {
             s.profile.level = self.level;
         }
         s.profile.ctrl = if self.ctrl != 0 { self.ctrl + 1 } else { 0x212 };
-        s.profile.vpp = if self.vpp != 0 { self.vpp } else { image::RAIL_DEFAULT };
-        s.profile.vcc = if self.vcc != 0 { self.vcc } else { image::RAIL_DEFAULT };
+        s.profile.vpp = if self.vpp != 0 {
+            self.vpp
+        } else {
+            image::RAIL_DEFAULT
+        };
+        s.profile.vcc = if self.vcc != 0 {
+            self.vcc
+        } else {
+            image::RAIL_DEFAULT
+        };
     }
 
     pub fn supported(&self) -> bool {
@@ -238,7 +248,7 @@ impl VendorChip {
             },
             name: self.name,
             id: self.id,
-            size: self.size,
+            size: u32::try_from(self.size).unwrap_or(0),
             voltage: known
                 .map(|c| c.voltage)
                 .unwrap_or_else(|| guess_voltage(self.id)),
@@ -305,7 +315,7 @@ pub fn all() -> &'static [VendorChip] {
                 family: Family::Mcu,
                 maker: "Microchip (Atmel)",
                 name: p.name,
-                size: p.flash,
+                size: p.flash as u64,
                 id: u32::from_be_bytes([0, p.signature[0], p.signature[1], p.signature[2]]),
                 algo: match p.bus {
                     avr::Bus::Isp => "AVR_ISP",
@@ -397,6 +407,13 @@ mod tests {
     #[test]
     fn loads_and_classifies() {
         assert!(all().len() > 20000);
+        // every row of the list loads, including parts above 4 GiB
+        let rows = DATA
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .count();
+        assert_eq!(all().len() - avr::all_parts().count(), rows);
+        assert!(all().iter().any(|c| c.size > u32::MAX as u64));
         let c = find("W25Q128BV@WSON8").unwrap();
         assert_eq!(c.id, 0xEF4018);
         assert!(matches!(c.driver(), Some(Driver::Spi(_))));

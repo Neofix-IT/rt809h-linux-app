@@ -1877,8 +1877,11 @@ fn name_of(p: &std::path::Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
-fn size_str(b: u32) -> String {
-    if b >= 1024 * 1024 && b.is_multiple_of(1024 * 1024) {
+fn size_str(b: impl Into<u64>) -> String {
+    let b: u64 = b.into();
+    if b >= 1024 * 1024 * 1024 && b.is_multiple_of(1024 * 1024 * 1024) {
+        format!("{} GiB", b / (1024 * 1024 * 1024))
+    } else if b >= 1024 * 1024 && b.is_multiple_of(1024 * 1024) {
         format!("{} MiB", b / (1024 * 1024))
     } else if b >= 1024 {
         format!("{} KiB", b / 1024)
@@ -1889,7 +1892,7 @@ fn size_str(b: u32) -> String {
 
 fn bytes_str(n: usize) -> String {
     if n >= 1024 && n.is_multiple_of(1024) {
-        size_str(n as u32)
+        size_str(n as u64)
     } else {
         format!("{n} bytes")
     }
@@ -1974,8 +1977,8 @@ fn part_label(c: &VendorChip) -> String {
     }
 }
 
-fn part_size(c: &VendorChip) -> u32 {
-    c.driver().map(|d| d.size()).unwrap_or(c.size)
+fn part_size(c: &VendorChip) -> u64 {
+    c.driver().map(|d| d.size() as u64).unwrap_or(c.size)
 }
 
 #[cfg(test)]
