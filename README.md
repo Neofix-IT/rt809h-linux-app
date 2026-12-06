@@ -26,6 +26,7 @@ Start **RT809H Programmer** from your application menu (or run `rt809h-gui`).
 | AVR over ISP (ATmega, ATtiny, AT90USB) | tested (ATmega328P) |
 | AVR over UPDI (tinyAVR 0/1/2, megaAVR 0, AVR DA/DB/DD/DU/EA/EB) | tested (ATtiny212), other families untested |
 | 24xx I²C EEPROMs | tested on an emulated chip |
+| Laptop ECs: ENE KB9010/9012/9016/9018/9022/9026/9052 (EDI), ITE IT8386/8586/8587/8987 and IT8xxx/IT5xxx (SMBus debug port) | untested, in circuit |
 | 93xx Microwire, parallel NOR/EEPROM, EPROM (read) | experimental¹ |
 | SPI NAND, 25xx/95xx SPI EEPROMs | untested |
 | NAND, eMMC, other MCUs, PLDs | not supported |

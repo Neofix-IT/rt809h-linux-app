@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+- ITE embedded controllers (IT8386E, IT8586E, IT8587E, IT8987E, generic
+  IT8xxx/IT5xxx) in circuit over their SMBus debug port (untested on hardware)
+- More ENE embedded controllers over EDI: KB9010, KB9016, KB9018, KB9022,
+  KB9026, KB9052 (untested on hardware)
+
 ## [0.2.0] - 2026-11-23
 
 ### Added
