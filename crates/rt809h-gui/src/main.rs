@@ -214,7 +214,7 @@ impl App {
             running: None,
             status: None,
             log: Vec::new(),
-            log_open: true,
+            log_open: false,
             confirm: None,
             goto: String::new(),
             scroll_to_row: None,
