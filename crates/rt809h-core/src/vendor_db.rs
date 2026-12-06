@@ -178,6 +178,7 @@ impl VendorChip {
             }
             Family::Spi | Family::I2c | Family::OneWire => None,
             Family::Nand if image::nand::is_image(self.algo) => self.nand_setup(size32),
+            Family::Pld if image::pld::is_image(self.algo) => self.record_setup(size32),
             _ => {
                 let size = match self.family {
                     Family::Microwire => image::microwire::size_from_name(self.name)?,
@@ -228,6 +229,31 @@ impl VendorChip {
         s.tail[5..7].copy_from_slice(&(self.field(0x133).unwrap_or(0) as u16).to_le_bytes());
         let id = ((self.id >> 16) as u16).to_be_bytes();
         s.id = (id != [0, 0]).then_some(id);
+        self.apply_rails(&mut s);
+        Some(Driver::Image(self.algo, s))
+    }
+
+    /// Parts whose whole parameter block comes from the record (PLDs): the
+    /// capacity (PLD: fuse count, one byte per fuse), timeouts and buffer,
+    /// plus the flag bytes at 38, 39, 42 and 63.
+    fn record_setup(&self, size: u32) -> Option<Driver> {
+        if size == 0 {
+            return None;
+        }
+        let mut s = image::Setup::new(
+            image::profile_or_generic(self.algo),
+            size,
+            self.t_erase,
+            self.t_program,
+        );
+        if self.buffer > 0 {
+            s.buffer = u16::try_from(self.buffer).ok()?;
+        }
+        let byte = |o| self.field(o).unwrap_or(0) & 0xFF;
+        // only the two low bits of 0x125 reach the block (GAL22V10D: 7 -> 3)
+        s.profile.flags36 = 1 | byte(0x124) << 16 | (byte(0x125) & 3) << 24;
+        s.profile.flags40 = self.field(0x128).map_or(0, |v| ((v + 1) & 0xFF) << 16);
+        s.tail[15] = byte(0x13d) as u8;
         self.apply_rails(&mut s);
         Some(Driver::Image(self.algo, s))
     }
@@ -522,5 +548,31 @@ mod tests {
         };
         assert_eq!(s.id, Some([0xAD, 0x76]));
         assert!(!image::writable(n.algo));
+    }
+
+    #[test]
+    fn pld_blocks_match_capture() {
+        for (name, want) in [
+            (
+                "GAL16V8D@PLCC20",
+                "92 08 00 00 00 00 9b 00 8d 00 11 02 94 02 94 02 6e 00 00 00 1e 00 00 00 \
+                 40 00 00 00 00 01 00 00 00 00 10 00 01 00 14 00 00 00 79 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01",
+            ),
+            (
+                "GAL22V10D@PLCC28",
+                "04 17 00 00 00 00 9b 00 8d 00 11 02 94 02 94 02 a0 00 00 00 2d 00 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 18 03 00 00 6f 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 05",
+            ),
+        ] {
+            let c = find(name).unwrap();
+            let Some(Driver::Image(_, s)) = c.driver() else {
+                panic!("{name}: no image driver")
+            };
+            let b = s.params();
+            assert_eq!(&b[..64], &hex(want)[..], "{name}");
+            assert!(b[64..].iter().all(|&x| x == 0), "{name}");
+        }
     }
 }

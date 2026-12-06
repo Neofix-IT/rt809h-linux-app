@@ -352,6 +352,14 @@ pub mod nand {
     }
 }
 
+/// GAL / ATF PLDs on the `ALGO_GAL16V8D` and `ALGO_ATF22V10C` images; a read
+/// returns one byte per fuse (`01` = intact).
+pub mod pld {
+    pub fn is_image(image: &str) -> bool {
+        matches!(image, "ALGO_GAL16V8D" | "ALGO_ATF22V10C")
+    }
+}
+
 /// Profile for images without a captured one: the rails come from the part
 /// record, the remaining fields are the same for every captured image.
 pub const GENERIC: Profile = p(0x00C2, 0x0212, 0x0294, 0x0294, 0x1, 0x0, 0xEE);
@@ -551,7 +559,7 @@ pub fn verified(image: &str) -> bool {
 /// part of the captured profile, so these parts are read-only here. NAND
 /// images are read-only until their erase and program flows are captured.
 pub fn writable(image: &str) -> bool {
-    !is_eprom(image) && !nand::is_image(image)
+    read_only_reason(image, false).is_none()
 }
 
 fn is_eprom(image: &str) -> bool {
@@ -574,6 +582,8 @@ pub fn read_only_reason(image: &str, erase: bool) -> Option<&'static str> {
             "Erasing and programming parallel NAND is not supported yet; reading and \
              verifying work",
         )
+    } else if pld::is_image(image) {
+        Some("Erasing and programming PLDs is not supported yet; reading and verifying work")
     } else {
         None
     }
