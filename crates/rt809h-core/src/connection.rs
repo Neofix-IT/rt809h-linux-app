@@ -176,21 +176,52 @@ pub fn avr_updi() -> Wiring {
     }
 }
 
-/// ENE KB9012 EC on its EDI pins.
-pub fn ene_edi() -> Wiring {
+/// ENE KB90xx EC on its EDI pins (pin numbers for the KB9012).
+pub fn ene_edi(part: &crate::ene::EnePart) -> Wiring {
+    let kb9012 = part.name == "KB9012";
+    let sig = |with: &'static str, without: &'static str| if kb9012 { with } else { without };
+    let mut notes = vec![
+        SHORT,
+        "Power the laptop board from its own supply (EC standby power on); VCC is not \
+         connected to the programmer.",
+    ];
+    if !kb9012 {
+        notes.push(
+            "Find the EDICS, EDICLK, EDIDI and EDIDO pins (shared with the SPI flash pins \
+             FSCE#, FSCK, FMOSI, FMISO) in the board schematic.",
+        );
+    }
     Wiring {
-        target: "KB9012 (EC)",
+        target: part.name,
         wires: vec![
-            (Pad::left(21), "EDICS (pin 59)"),
-            (Pad::left(22), "EDIDO (pin 62)"),
-            (Pad::left(24), "GND (pin 42)"),
-            (Pad::right(24), "EDIDI (pin 61)"),
-            (Pad::right(23), "EDICLK (pin 60)"),
+            (Pad::left(21), sig("EDICS (pin 59)", "EDICS")),
+            (Pad::left(22), sig("EDIDO (pin 62)", "EDIDO")),
+            (Pad::left(24), sig("GND (pin 42)", "GND")),
+            (Pad::right(24), sig("EDIDI (pin 61)", "EDIDI")),
+            (Pad::right(23), sig("EDICLK (pin 60)", "EDICLK")),
+        ],
+        notes,
+    }
+}
+
+/// ITE EC on its SMBus 0 pins (the debug port).
+pub fn ite_smbus() -> Wiring {
+    Wiring {
+        target: "ITE EC (SMBus 0)",
+        wires: vec![
+            (Pad::left(22), "SMDAT0"),
+            (Pad::left(24), "GND"),
+            (Pad::right(24), "SMDAT0 via 1 kΩ"),
+            (Pad::right(23), "SMCLK0"),
         ],
         notes: vec![
             SHORT,
-            "Power the laptop board from its own supply (EC standby power on); VCC is not \
-             connected to the programmer.",
+            "SMCLK0/SMDAT0 are usually the battery SMBus: the SMC_BAT/SMD_BAT pins of the \
+             battery connector are the easiest place to connect. IT8987E: SMCLK0 pin 110, \
+             SMDAT0 pin 111, GND pin 104.",
+            "SMDAT0 goes to two contacts: one straight, one through a 1 kΩ resistor.",
+            "Power the board from its charger (battery out) so the EC runs on standby power; \
+             VCC is not connected to the programmer. The board's own SMBus pull-ups are used.",
         ],
     }
 }
@@ -305,7 +336,8 @@ pub fn diagrams(chip: Option<&VendorChip>) -> Vec<Diagram> {
             vec![Diagram::Wires(avr_updi())]
         }
         Some(Driver::Avr(..)) => vec![Diagram::Wires(avr_isp())],
-        Some(Driver::Ene(_)) => vec![Diagram::Wires(ene_edi())],
+        Some(Driver::Ene(p)) => vec![Diagram::Wires(ene_edi(p))],
+        Some(Driver::Ite(_)) => vec![Diagram::Wires(ite_smbus())],
         Some(Driver::Spi(_) | Driver::SpiEeprom(_) | Driver::SpiNand(_))
             if package(c.name).is_some_and(|p| trailing_number(p) == Some(16)) =>
         {
@@ -385,6 +417,10 @@ mod tests {
 
         let avr = diagrams(vendor_db::find("ATmega328P"));
         assert_eq!(avr, vec![Diagram::Wires(avr_isp())]);
+        let ite = diagrams(vendor_db::find("IT8987E-BXA #ISP"));
+        assert_eq!(ite, vec![Diagram::Wires(ite_smbus())]);
+        let kb = vendor_db::find("KB9022").and_then(|c| c.driver());
+        assert!(matches!(kb, Some(Driver::Ene(p)) if p.name == "KB9022"));
         let updi = diagrams(vendor_db::find("ATtiny212"));
         assert_eq!(updi, vec![Diagram::Wires(avr_updi())]);
         let nor = diagrams(vendor_db::find("SST39SF040"));

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use crate::chips::{self, Chip};
 use crate::protocol::Voltage;
-use crate::{avr, ene, i2c, image, spi_eeprom, spi_nand};
+use crate::{avr, ene, i2c, image, ite, spi_eeprom, spi_nand};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Family {
@@ -93,6 +93,8 @@ pub enum Driver {
     Avr(&'static avr::AvrPart, avr::Memory),
     /// ENE embedded controller, in circuit over EDI.
     Ene(&'static ene::EnePart),
+    /// ITE embedded controller, in circuit over its SMBus debug port.
+    Ite(&'static ite::ItePart),
 }
 
 impl Driver {
@@ -106,6 +108,7 @@ impl Driver {
             Driver::Avr(p, avr::Memory::Flash) => p.flash,
             Driver::Avr(p, avr::Memory::Eeprom) => p.eeprom as u32,
             Driver::Ene(p) => p.size,
+            Driver::Ite(p) => p.size,
         }
     }
 }
@@ -126,6 +129,9 @@ impl VendorChip {
             }
         }
         if self.family == Family::Mcu {
+            if let Some(p) = ite::find(self.name) {
+                return Some(Driver::Ite(p));
+            }
             if let Some(p) = avr::find(self.name) {
                 return Some(Driver::Avr(p, avr::Memory::Flash));
             }

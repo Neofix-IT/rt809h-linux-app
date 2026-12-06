@@ -376,8 +376,18 @@ impl Programmer {
             }
             Driver::Avr(..) => self.avr_identify()?,
             Driver::Ene(p) => {
-                self.with_ene(p, |_| Ok(()))?;
-                format!("{} answers on EDI", p.name)
+                let (hw, id) = self.with_ene(p, |e| Ok((e.hw, e.edi_id)))?;
+                format!(
+                    "{} answers on EDI (hardware version {hw:02X}, EDI ID {id:02X})",
+                    p.name
+                )
+            }
+            Driver::Ite(p) => {
+                let (id, ver) = self.with_ite(p, |d| Ok((d.id, d.version)))?;
+                format!(
+                    "IT{:02X}{:02X} (version {ver:02X}) answers on its SMBus debug port",
+                    id[0], id[1]
+                )
             }
             Driver::Spi(_) => return Err(Error::Chip("SPI NOR flash: use detect".into())),
         })
@@ -393,6 +403,7 @@ impl Programmer {
             }
             Driver::Image(i, s) => self.image_chip_read(i, &s, progress),
             Driver::Ene(p) => self.with_ene(p, |e| e.read_flash(p, progress)),
+            Driver::Ite(p) => self.with_ite(p, |d| d.read_flash(p, progress)),
             Driver::Avr(p, crate::avr::Memory::Flash) => {
                 self.with_avr(p, |i| i.read_flash(p, progress))
             }
@@ -457,6 +468,7 @@ impl Programmer {
                 self.image_chip_write(i, &s, &full, progress)
             }
             Driver::Ene(p) => self.with_ene(p, |e| e.write_flash(p, data, progress)),
+            Driver::Ite(p) => self.with_ite(p, |d| d.write_flash(p, data, progress)),
             Driver::Avr(p, crate::avr::Memory::Flash) => self.with_avr(p, |i| {
                 note("Erasing (flash, EEPROM unless EESAVE is set, lock bits)".into());
                 i.chip_erase()?;
@@ -500,6 +512,7 @@ impl Programmer {
             }
             Driver::Image(i, s) => self.image_chip_erase(i, &s, progress),
             Driver::Ene(p) => self.with_ene(p, |e| e.erase(p, progress)),
+            Driver::Ite(p) => self.with_ite(p, |d| d.erase(p, progress)),
             Driver::Avr(p, _) => {
                 note("Chip erase clears flash, EEPROM (unless EESAVE is set) and lock bits".into());
                 self.with_avr(p, |i| i.chip_erase())?;
@@ -741,6 +754,30 @@ impl Programmer {
             let mut e = crate::ene::Edi::enter(&mut self.mcu.ftdi, part)?;
             let r = f(&mut e);
             let left = e.leave();
+            let v = r?;
+            left?;
+            Ok(v)
+        })();
+        let off = self.mcu.leave_isp();
+        let v = res?;
+        off?;
+        Ok(v)
+    }
+}
+
+impl Programmer {
+    /// Reach an ITE EC through its SMBus debug port (ISP contacts, board
+    /// powered on its own) and run `f`.
+    pub fn with_ite<T>(
+        &mut self,
+        part: &'static crate::ite::ItePart,
+        f: impl FnOnce(&mut crate::ite::Dbgr) -> Result<T>,
+    ) -> Result<T> {
+        self.mcu.enter_isp()?;
+        let res = (|| -> Result<T> {
+            let mut d = crate::ite::Dbgr::enter(&mut self.mcu.ftdi, part)?;
+            let r = f(&mut d);
+            let left = d.leave();
             let v = r?;
             left?;
             Ok(v)
