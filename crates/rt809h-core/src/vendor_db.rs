@@ -238,6 +238,24 @@ impl VendorChip {
         s.config = self.field(0xa8).unwrap_or(0) as u16;
         s.size = size + u32::from(s.page) + u32::from(s.config);
         s.tail[15] = self.field(0xac).unwrap_or(0) as u8;
+        if self.algo.starts_with("ALGO_PIC18") {
+            // flash, the 8 user ID bytes, configuration bytes (0xAC) and
+            // EEPROM (0x132) at the addresses in 0x126, 0x12E and 0x12A
+            let parts = [
+                (0, self.field(0x118)?),
+                (self.field(0x126)?, 8),
+                (self.field(0x12e)?, self.field(0xac)?),
+                (self.field(0x12a)?, self.field(0x132).unwrap_or(0)),
+            ];
+            if parts
+                .iter()
+                .any(|&(a, n)| u64::from(a) + u64::from(n) > u64::from(size))
+            {
+                return None;
+            }
+            s.size = parts.iter().map(|p| p.1).sum();
+            s.layout = Some(image::Layout { size, parts });
+        }
         // 8051 and AVR images answer `61` with the signature bytes in record
         // order; how the PIC images compare their device ID word is not known
         if !self.algo.starts_with("ALGO_PIC") {
@@ -264,14 +282,17 @@ impl VendorChip {
             s.buffer = u16::try_from(self.buffer).ok()?;
         }
         s.page = u16::try_from(self.page).ok()?;
-        s.block = self.field(0x118).unwrap_or(0) as u16;
-        // PIC records start with a bus field of 0, the others with 0x100
-        let bus = if self.algo.starts_with("ALGO_PIC") {
+        // block (0x118) and bus (0x11A) fields; PIC records start with a bus
+        // field of 0, the others with 0x100, and a block field above 0xFFFF
+        // runs into the bus field (PIC18F46K80: 0x10000 -> bus 1)
+        let bus: u16 = if self.algo.starts_with("ALGO_PIC") {
             0
         } else {
             0x100
         };
-        s.bus = self.field(0x11a).unwrap_or(bus) as u16;
+        let [b0, b1, b2, b3] = self.overlay(0x118, [0, 0, bus as u8, (bus >> 8) as u8]);
+        s.block = u16::from_le_bytes([b0, b1]);
+        s.bus = u16::from_le_bytes([b2, b3]);
         let byte = |o| self.field(o).unwrap_or(0) & 0xFF;
         // PLD records mark PLCC variants with bit 2 of 0x125, which does not
         // reach the block (GAL22V10D@PLCC28: 7 -> 3); MCUs send the value as is
@@ -292,9 +313,15 @@ impl VendorChip {
     }
 
     /// Record bytes `from..from + N` as the extra fields set them. A field
-    /// covers as many bytes as its value needs, so a later field at the next
-    /// offset (NAND 0x132 and 0x133) keeps its own bytes.
+    /// covers two bytes, or more where its value needs them (PIC18F46K80:
+    /// 0x118 = 0x10000 reaches 0x11A); a field at a higher offset (NAND 0x132
+    /// and 0x133) keeps its own bytes.
     fn record_bytes<const N: usize>(&self, from: u32) -> [u8; N] {
+        self.overlay(from, [0; N])
+    }
+
+    /// `base` with the record bytes `from..from + N` the extra fields set.
+    fn overlay<const N: usize>(&self, from: u32, mut out: [u8; N]) -> [u8; N] {
         let mut fields: Vec<(u32, u32)> = self
             .extra
             .split(';')
@@ -307,9 +334,8 @@ impl VendorChip {
             })
             .collect();
         fields.sort_unstable();
-        let mut out = [0u8; N];
         for (off, v) in fields {
-            let n = (4 - v.leading_zeros() as usize / 8).max(1);
+            let n = (4 - v.leading_zeros() as usize / 8).max(2);
             for (i, &b) in v.to_le_bytes()[..n].iter().enumerate() {
                 if let Some(at) = (off + i as u32).checked_sub(from) {
                     if let Some(slot) = out.get_mut(at as usize) {
@@ -686,6 +712,20 @@ mod tests {
                 16912,
             ),
             (
+                "CS8955HN",
+                "80 00 01 00 00 00 c3 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+                65664,
+            ),
+            (
+                "MTV416MV@PLCC44",
+                "80 00 02 00 00 00 c3 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+                131200,
+            ),
+            (
                 "PIC12F508",
                 "00 20 00 00 00 00 a0 00 8d 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
                  08 00 00 00 00 00 00 00 00 00 10 00 01 00 00 00 00 00 00 00 00 00 00 00 \
@@ -784,6 +824,27 @@ mod tests {
                 17024,
             ),
             (
+                "PIC18F4520@DIP40",
+                "00 01 f0 00 00 00 c2 00 b0 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 20 00 00 80 00 00 00 00 00 00 10 00 01 00 28 03 00 00 20 00 00 00 f0 00 \
+                 00 00 30 00 00 01 00 00 00 00 00 0e 00 00 00 00",
+                33046,
+            ),
+            (
+                "PIC18F4520@DIP40(ISP)",
+                "00 01 f0 00 00 00 c2 00 b0 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 20 00 00 80 00 00 00 00 00 00 10 00 01 00 28 00 00 00 20 00 00 00 f0 00 \
+                 00 00 30 00 00 01 00 00 00 00 00 0e 00 00 00 00",
+                33046,
+            ),
+            (
+                "PIC18F46K80@DIP40",
+                "00 04 f0 00 00 00 c2 00 b0 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
+                 40 00 00 00 01 00 00 00 00 00 10 00 01 00 28 03 00 00 20 00 00 00 f0 00 \
+                 00 00 30 00 00 04 00 00 00 00 00 0e 00 00 00 00",
+                66582,
+            ),
+            (
                 "PIC12F1822@SOIC8",
                 "00 c2 03 00 00 00 c2 00 b0 00 11 02 94 02 94 02 c8 00 00 00 1e 00 00 00 \
                  08 00 00 10 00 02 00 00 00 00 10 00 01 00 08 01 00 00 01 00 00 e0 01 00 \
@@ -803,6 +864,13 @@ mod tests {
                  08 00 00 00 00 01 00 00 00 00 10 00 01 00 10 00 00 00 00 00 00 00 00 00 \
                  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
                 4096,
+            ),
+            (
+                "TP2808AHC@PLCC44",
+                "00 00 02 00 00 00 b4 00 12 02 11 02 94 02 94 02 00 00 00 00 00 00 00 00 \
+                 08 00 00 00 00 01 00 00 00 00 10 00 01 00 2c 01 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+                131072,
             ),
             (
                 "W78E365@PLCC44",
@@ -849,5 +917,18 @@ mod tests {
         };
         assert_eq!(s.id.unwrap().bytes(), [0x1E, 0x52, 0xFF]);
         assert!(!image::writable(c.algo));
+        // PIC18: the stream lands at the hex-file addresses
+        let c = find("PIC18F4520@DIP40").unwrap();
+        let Some(Driver::Image(_, s)) = c.driver() else {
+            panic!("no image driver")
+        };
+        let stream: Vec<u8> = (0..s.size).map(|i| (i % 251) as u8).collect();
+        let buf = s.place(stream.clone());
+        assert_eq!(buf.len() as u64, c.size);
+        assert_eq!(&buf[..0x8000], &stream[..0x8000]);
+        assert_eq!(&buf[0x20_0000..0x20_0008], &stream[0x8000..0x8008]);
+        assert_eq!(&buf[0x30_0000..0x30_000E], &stream[0x8008..0x8016]);
+        assert_eq!(&buf[0xF0_0000..], &stream[0x8016..]);
+        assert_eq!(buf[0x8000], 0xFF);
     }
 }

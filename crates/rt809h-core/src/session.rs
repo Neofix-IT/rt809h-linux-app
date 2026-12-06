@@ -873,6 +873,7 @@ impl Programmer {
                 progress,
             )
         })
+        .map(|stream| setup.place(stream))
     }
 
     /// Program a part that runs on a logic image (whole chip).

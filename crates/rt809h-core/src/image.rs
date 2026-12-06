@@ -235,6 +235,18 @@ pub struct Setup {
     pub tail: [u8; 20],
     /// expected first ID bytes where the image reports them
     pub id: Option<PartId>,
+    /// where the pieces of a read stream go in the part's buffer; `None`
+    /// when the stream is the buffer
+    pub layout: Option<Layout>,
+}
+
+/// Buffer size and the (address, length) of each piece of a read stream, in
+/// stream order. PIC18 images stream flash, user ID, configuration and
+/// EEPROM back to back; the buffer keeps them at their hex-file addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub size: u32,
+    pub parts: [(u32, u32); 4],
 }
 
 /// Up to four ID bytes an image reads back first in its `61` answer.
@@ -285,7 +297,25 @@ impl Setup {
             config: 0,
             tail: [0; 20],
             id: None,
+            layout: None,
         }
+    }
+
+    /// The part's buffer from a whole-chip read stream (unused space 0xFF).
+    pub fn place(&self, stream: Vec<u8>) -> Vec<u8> {
+        let Some(l) = &self.layout else {
+            return stream;
+        };
+        let mut buf = vec![0xFF; l.size as usize];
+        let mut at = 0;
+        for &(addr, len) in &l.parts {
+            let (a, n) = (addr as usize, len as usize);
+            if let (Some(dst), Some(src)) = (buf.get_mut(a..a + n), stream.get(at..at + n)) {
+                dst.copy_from_slice(src);
+            }
+            at += n;
+        }
+        buf
     }
 
     /// Frame tail for image-mode commands.
@@ -413,8 +443,13 @@ pub mod mcu {
         "ALGO_PIC16F87XA",
         "ALGO_PIC16F88X",
         "ALGO_PIC16F8X",
+        "ALGO_PIC18F4XXX",
+        "ALGO_PIC18FXXK80",
         "ALGO_PIC1XF182X",
+        "ALGO_CS8955_40",
+        "ALGO_MTV416",
         "ALGO_S3F9454",
+        "ALGO_TP280X",
         "ALGO_W78E65",
         "ALGO_W78E65_40",
         "ALGO_W79E632",
