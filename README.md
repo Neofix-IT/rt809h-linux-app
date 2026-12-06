@@ -29,7 +29,8 @@ Start **RT809H Programmer** from your application menu (or run `rt809h-gui`).
 | Laptop ECs: ENE KB9010/9012/9016/9018/9022/9026/9052 (EDI), ITE IT8386/8586/8587/8987 and IT8xxx/IT5xxx (SMBus debug port) | untested, in circuit |
 | 93xx Microwire, parallel NOR/EEPROM, EPROM (read) | experimental¹ |
 | SPI NAND, 25xx/95xx SPI EEPROMs | untested |
-| NAND, eMMC, other MCUs, PLDs | not supported |
+| Parallel NAND (TSOP48, BGA63, OneNAND), GAL/ATF PLDs (read) | untested¹ |
+| eMMC, other MCUs | not supported |
 
 ¹ These need the programmer logic files (`LIB/ALGO_*.DAT`) from the vendor's
 Windows software: copy its `LIB` folder to `~/.local/share/rt809h/algos`. An

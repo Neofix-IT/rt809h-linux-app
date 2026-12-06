@@ -7,6 +7,15 @@
   IT8xxx/IT5xxx) in circuit over their SMBus debug port (untested on hardware)
 - More ENE embedded controllers over EDI: KB9010, KB9016, KB9018, KB9022,
   KB9026, KB9052 (untested on hardware)
+- Parallel NAND (TSOP48, BGA63, OneNAND, ...): read, verify and ID check
+  (untested on hardware)
+- GAL/ATF PLDs: read and verify, one byte per fuse (untested on hardware)
+
+### Fixed
+- Part list: the last part of each vendor record group had the capacity,
+  ID or algorithm of the next part; NAND parts above 4 GiB were missing
+- Parts on a shared logic image now use their own logic level and supply
+  rail codes instead of those of the part the image was captured with
 
 ## [0.2.0] - 2026-11-23
 
