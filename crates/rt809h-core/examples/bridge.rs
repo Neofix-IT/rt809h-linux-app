@@ -14,6 +14,7 @@
 //! reopening the channel for ISP. Power-off frames are fixed on the way out
 //! and the original is restored in the MCU's echo.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
@@ -45,6 +46,148 @@ fn resend_route(f: &mut Ftdi, frame: &[u8; 10]) -> rt809h_core::Result<()> {
     f.write(frame)?;
     f.read_timeout(10, Duration::from_millis(500))?;
     Ok(())
+}
+
+/// Virtual chip behind a logic image. When `RT809H_IMGEMU` names a spec file,
+/// the chip operations of an image (`61`, `65`, `6A`, `7A`, `85`) are answered
+/// here instead of by the programmer, so the host software can be watched
+/// programming and erasing a part that is not there. Spec lines:
+/// `id=1e 52 ff` (first bytes of the `61` answer), `fill=ff` (blank value),
+/// `mem=/path` (initial stream contents), `idlen=256` (size of the `61` answer).
+/// Program data is written to `$RT809H_IMGEMU.prog`.
+struct ImgEmu {
+    spec: String,
+    id: Vec<u8>,
+    id_len: usize,
+    fill: u8,
+    mem: Vec<u8>,
+    mode: EmuMode,
+    queue: VecDeque<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum EmuMode {
+    Idle,
+    Read(usize),
+    Program(usize),
+}
+
+impl ImgEmu {
+    const CMDS: [u8; 5] = [0x61, 0x65, 0x6A, 0x7A, 0x85];
+
+    fn load() -> Option<ImgEmu> {
+        let spec = std::env::var("RT809H_IMGEMU").ok()?;
+        let text = std::fs::read_to_string(&spec).ok()?;
+        let mut e = ImgEmu {
+            spec,
+            id: vec![],
+            id_len: 256,
+            fill: 0xFF,
+            mem: vec![],
+            mode: EmuMode::Idle,
+            queue: VecDeque::new(),
+        };
+        for l in text.lines() {
+            let Some((k, v)) = l.split_once('=') else {
+                continue;
+            };
+            match k.trim() {
+                "id" => {
+                    e.id = v
+                        .split_whitespace()
+                        .filter_map(|b| u8::from_str_radix(b, 16).ok())
+                        .collect()
+                }
+                "idlen" => e.id_len = v.trim().parse().unwrap_or(256),
+                "fill" => e.fill = u8::from_str_radix(v.trim(), 16).unwrap_or(0xFF),
+                "mem" => e.mem = std::fs::read(v.trim()).unwrap_or_default(),
+                _ => {}
+            }
+        }
+        Some(e)
+    }
+
+    /// Handle a host write; returns a log line if the write was consumed.
+    fn write(&mut self, p: &[u8]) -> Option<String> {
+        if p.len() == 10 && p[0] == 0xAA && !Self::CMDS.contains(&p[1]) {
+            // any other frame goes to the programmer
+            self.mode = EmuMode::Idle;
+            self.queue.clear();
+            return None;
+        }
+        if p.len() == 10 && p[0] == 0xAA {
+            let mut echo = p.to_vec();
+            echo[0] = 0x55;
+            self.queue.clear();
+            self.queue.extend(echo);
+            self.mode = EmuMode::Idle;
+            match p[1] {
+                0x61 => {
+                    let mut r = self.id.clone();
+                    r.resize(self.id_len, 0);
+                    self.queue.extend(r);
+                }
+                0x65 | 0x6A => self.mode = EmuMode::Read(0),
+                0x7A => {
+                    self.mode = EmuMode::Program(0);
+                    let _ = std::fs::write(format!("{}.prog", self.spec), b"");
+                }
+                0x85 => {
+                    let f = self.fill;
+                    self.mem.iter_mut().for_each(|b| *b = f);
+                    self.queue.push_back(0xAA);
+                }
+                _ => {}
+            }
+            return Some(format!("EMU frame {:02x}", p[1]));
+        }
+        if let EmuMode::Program(pos) = self.mode {
+            if self.mem.len() < pos + p.len() {
+                self.mem.resize(pos + p.len(), self.fill);
+            }
+            self.mem[pos..pos + p.len()].copy_from_slice(p);
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .append(true)
+                .open(format!("{}.prog", self.spec))
+            {
+                let _ = f.write_all(p);
+            }
+            self.mode = EmuMode::Program(pos + p.len());
+            return Some(format!("EMU program data at {pos:#x} (+{})", p.len()));
+        }
+        None
+    }
+
+    /// Bytes for a host read, if the virtual chip answers it.
+    fn read(&mut self, n: usize) -> Option<Vec<u8>> {
+        if !self.queue.is_empty() {
+            let k = n.min(self.queue.len());
+            return Some(self.queue.drain(..k).collect());
+        }
+        match self.mode {
+            EmuMode::Read(pos) => {
+                let out = (pos..pos + n)
+                    .map(|i| self.mem.get(i).copied().unwrap_or(self.fill))
+                    .collect();
+                self.mode = EmuMode::Read(pos + n);
+                Some(out)
+            }
+            EmuMode::Program(_) => {
+                self.mode = EmuMode::Idle;
+                Some([0xAA, 0x55].into_iter().cycle().take(n).collect())
+            }
+            EmuMode::Idle => None,
+        }
+    }
+
+    fn available(&self) -> Option<u32> {
+        match self.mode {
+            _ if !self.queue.is_empty() => Some(self.queue.len() as u32),
+            EmuMode::Read(_) => Some(65536),
+            EmuMode::Program(_) => Some(2),
+            EmuMode::Idle => None,
+        }
+    }
 }
 
 fn hex(b: &[u8]) -> String {
@@ -88,6 +231,8 @@ fn serve(mut s: TcpStream) -> std::io::Result<()> {
     // virtual chip (see emu.rs), configured by the file named in RT809H_EMU
     let mut vchip: Option<emu::Mpsse> = None;
     let mut bitmode: u8 = 0;
+    // virtual chip behind a logic image (see ImgEmu)
+    let mut imgemu: Option<ImgEmu> = None;
     // corrected `52` frame to send if an SPI session follows
     let mut pending_spi: Option<[u8; 10]> = None;
     loop {
@@ -163,6 +308,30 @@ fn serve(mut s: TcpStream) -> std::io::Result<()> {
                             f.set_latency(p[0])?;
                             println!("{ts:9.4} [{ch}] LATENCY {}", p[0]);
                         }
+                        8 if bitmode == 0
+                            && (imgemu.as_ref().is_some_and(|e| e.mode != EmuMode::Idle)
+                                || (p.len() == 10
+                                    && p[0] == 0xAA
+                                    && ImgEmu::CMDS.contains(&p[1]))) =>
+                        {
+                            if imgemu.is_none() || (p.len() == 10 && p[0] == 0xAA && p[1] == 0x61) {
+                                imgemu = ImgEmu::load();
+                            }
+                            let note = imgemu.as_mut().and_then(|e| e.write(&p));
+                            match note {
+                                Some(n) => {
+                                    out.extend_from_slice(&(p.len() as u32).to_le_bytes());
+                                    let shown = if p.len() > 64 { &p[..64] } else { &p[..] };
+                                    println!("{ts:9.4} [{ch}] {n}");
+                                    println!("{ts:9.4} [{ch}] WRITE {}: {}", p.len(), hex(shown));
+                                }
+                                None => {
+                                    f.write(&p)?;
+                                    out.extend_from_slice(&(p.len() as u32).to_le_bytes());
+                                    println!("{ts:9.4} [{ch}] WRITE {}: {}", p.len(), hex(&p));
+                                }
+                            }
+                        }
                         8 => {
                             if bitmode == 0 && p.len() == 10 && p[0] == 0xAA {
                                 match p[1] {
@@ -202,6 +371,18 @@ fn serve(mut s: TcpStream) -> std::io::Result<()> {
                             out.extend_from_slice(&(p.len() as u32).to_le_bytes());
                             println!("{ts:9.4} [{ch}] WRITE {}: {}", p.len(), hex(&p));
                         }
+                        9 if imgemu.as_ref().is_some_and(|e| e.available().is_some()) => {
+                            let n = u32le(&p) as usize;
+                            let d = imgemu.as_mut().and_then(|e| e.read(n)).unwrap_or_default();
+                            let shown = if d.len() > 64 { &d[..64] } else { &d[..] };
+                            println!(
+                                "{ts:9.4} [{ch}] READ {}/{}: {} (emu)",
+                                d.len(),
+                                n,
+                                hex(shown)
+                            );
+                            out = d;
+                        }
                         9 => {
                             let n = u32le(&p) as usize;
                             let to = u32le(&p[4..]);
@@ -223,6 +404,10 @@ fn serve(mut s: TcpStream) -> std::io::Result<()> {
                             }
                             println!("{ts:9.4} [{ch}] READ {}/{}: {}", d.len(), n, hex(&d));
                             out = d;
+                        }
+                        10 if imgemu.as_ref().is_some_and(|e| e.available().is_some()) => {
+                            let n = imgemu.as_ref().and_then(|e| e.available()).unwrap_or(0);
+                            out.extend_from_slice(&n.to_le_bytes());
                         }
                         10 => {
                             let n = f.poll_available()?;
