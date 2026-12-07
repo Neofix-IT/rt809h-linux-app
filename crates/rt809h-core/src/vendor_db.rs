@@ -258,10 +258,11 @@ impl VendorChip {
             s.size = parts.iter().map(|p| p.1).sum();
             s.layout = Some(image::Layout { size, parts });
         }
-        // 8051 and AVR images answer `61` with the signature bytes in record
-        // order; how the PIC images compare their device ID word is not known
+        // 8051 and AVR images answer `61` with the record ID least significant
+        // byte first (AT89C2051: 21 1E); how the PIC images compare their
+        // device ID word is not known
         if !self.algo.starts_with("ALGO_PIC") {
-            s.id = image::PartId::from_word(self.id);
+            s.id = image::PartId::from_word_le(self.id);
         }
         Some(Driver::Image(self.algo, s))
     }
@@ -938,7 +939,7 @@ mod tests {
         let Some(Driver::Image(_, s)) = c.driver() else {
             panic!("no image driver")
         };
-        assert_eq!(s.id.unwrap().bytes(), [0x1E, 0x52, 0xFF]);
+        assert_eq!(s.id.unwrap().bytes(), [0xFF, 0x52, 0x1E]);
         assert!(!image::writable(c.algo));
         // PIC18: the stream lands at the hex-file addresses
         let c = find("PIC18F4520@DIP40").unwrap();

@@ -270,11 +270,12 @@ impl PartId {
         })
     }
 
-    /// The significant bytes of a big-endian ID word (`0x1E52FF` -> 1E 52 FF).
-    pub fn from_word(id: u32) -> Option<Self> {
-        let b = id.to_be_bytes();
-        let skip = b.iter().take_while(|&&x| x == 0).count();
-        Self::new(&b[skip.min(2)..])
+    /// The significant bytes of an ID word, least significant first, at
+    /// least two (`0x1E52FF` -> FF 52 1E): the order MCU images answer in.
+    pub fn from_word_le(id: u32) -> Option<Self> {
+        let b = id.to_le_bytes();
+        let len = 4 - b.iter().rev().take_while(|&&x| x == 0).count();
+        Self::new(&b[..len.max(2)])
     }
 
     pub fn bytes(&self) -> &[u8] {
