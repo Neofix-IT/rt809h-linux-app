@@ -71,7 +71,7 @@ enum Cmd {
     Contact,
     /// Identify the chip in the socket.
     Detect,
-    /// Read the whole chip into a file.
+    /// Read the whole chip into a file (.hex/.s19 for Intel HEX / S-records).
     Read { file: PathBuf },
     /// Erase, program and verify the chip from a file.
     Write {
@@ -303,13 +303,18 @@ fn run_part(cli: &Cli, d: &Driver) -> Result<()> {
         Cmd::Detect => println!("{}", p.part_check(d)?),
         Cmd::Read { file } => {
             let data = read(&mut p, "Reading")?;
-            std::fs::write(file, &data)?;
-            println!("Saved {} bytes to {}", data.len(), file.display());
+            rt809h_core::filefmt::save(file, &data)?;
+            println!(
+                "Saved {} bytes to {} ({})",
+                data.len(),
+                file.display(),
+                rt809h_core::filefmt::checksums(&data)
+            );
         }
         Cmd::Write {
             file, no_verify, ..
         } => {
-            let data = std::fs::read(file)?;
+            let data = rt809h_core::filefmt::load(file)?;
             let b = bar("Writing");
             p.part_write(d, &data, &mut progress(&b), &mut note)?;
             b.finish();
@@ -322,7 +327,7 @@ fn run_part(cli: &Cli, d: &Driver) -> Result<()> {
             println!("Done");
         }
         Cmd::Verify { file } => {
-            let data = std::fs::read(file)?;
+            let data = rt809h_core::filefmt::load(file)?;
             let back = read(&mut p, "Verifying")?;
             let n = data.len().min(back.len());
             match first_difference(&data[..n], &back[..n]) {
@@ -437,15 +442,20 @@ fn run(cli: Cli) -> Result<()> {
             let b = bar("Reading");
             let data = p.with_flash(&c, |f| f.read(0, c.geometry.size, &mut progress(&b)))?;
             b.finish();
-            std::fs::write(file, &data)?;
-            println!("Saved {} bytes to {}", data.len(), file.display());
+            rt809h_core::filefmt::save(file, &data)?;
+            println!(
+                "Saved {} bytes to {} ({})",
+                data.len(),
+                file.display(),
+                rt809h_core::filefmt::checksums(&data)
+            );
         }
         Cmd::Write {
             file,
             no_verify,
             no_erase,
         } => {
-            let data = std::fs::read(file)?;
+            let data = rt809h_core::filefmt::load(file)?;
             let (mut p, c) = prepare(&cli)?;
             if data.len() as u64 > c.geometry.size as u64 {
                 return Err(Error::Chip(format!(
@@ -480,7 +490,7 @@ fn run(cli: Cli) -> Result<()> {
             println!("Done");
         }
         Cmd::Verify { file } => {
-            let data = std::fs::read(file)?;
+            let data = rt809h_core::filefmt::load(file)?;
             let (mut p, c) = prepare(&cli)?;
             let len = (data.len() as u32).min(c.geometry.size);
             let b = bar("Verifying");

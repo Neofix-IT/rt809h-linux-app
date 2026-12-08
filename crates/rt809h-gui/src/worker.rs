@@ -234,8 +234,9 @@ impl Worker {
                     .as_mut()
                     .unwrap()
                     .with_flash(&c, |f| f.read(0, size, &mut pr))?;
+                let sums = rt809h_core::filefmt::checksums(&data);
                 self.send(Event::Data(data));
-                Ok(format!("Read {} KiB", size / 1024))
+                Ok(format!("Read {} KiB ({sums})", size / 1024))
             }
             Job::Write(s, data, verify) => {
                 let c = self.prepare(&s)?;
@@ -338,8 +339,9 @@ impl Worker {
             Job::Detect(_) => self.prog_spi()?.part_check(&d),
             Job::Read(_) => {
                 let data = self.read_part(&d, "Reading")?;
+                let sums = rt809h_core::filefmt::checksums(&data);
                 self.send(Event::Data(data));
-                Ok(format!("Read {}", fmt_size(size)))
+                Ok(format!("Read {} ({sums})", fmt_size(size)))
             }
             Job::Write(_, data, verify) => {
                 let mut pw = self.progress_fn("Writing");

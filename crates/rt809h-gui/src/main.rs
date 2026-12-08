@@ -128,8 +128,8 @@ struct Running {
 
 /// Outcome of a file dialog run off the UI thread.
 enum FileDone {
-    Opened(std::path::PathBuf, std::io::Result<Vec<u8>>),
-    Saved(std::path::PathBuf, std::io::Result<()>),
+    Opened(std::path::PathBuf, rt809h_core::Result<Vec<u8>>),
+    Saved(std::path::PathBuf, rt809h_core::Result<()>),
 }
 
 struct App {
@@ -354,16 +354,22 @@ impl App {
     }
 
     fn load_path(&mut self, path: &std::path::Path) {
-        let r = std::fs::read(path);
+        let r = rt809h_core::filefmt::load(path);
         self.loaded(path, r);
     }
 
-    fn loaded(&mut self, path: &std::path::Path, r: std::io::Result<Vec<u8>>) {
+    fn loaded(&mut self, path: &std::path::Path, r: rt809h_core::Result<Vec<u8>>) {
         match r {
             Ok(d) => {
                 self.push_log(
                     LogKind::Info,
-                    format!("Loaded {} ({})", path.display(), bytes_str(d.len())),
+                    format!(
+                        "Loaded {} ({}, {}; {})",
+                        path.display(),
+                        bytes_str(d.len()),
+                        rt809h_core::filefmt::Format::from_path(path).name(),
+                        rt809h_core::filefmt::checksums(&d)
+                    ),
                 );
                 self.buffer = Some(Buffer::new(d, name_of(path)));
                 self.scroll_to_row = Some(0);
@@ -420,10 +426,16 @@ impl App {
     fn open_file(&mut self) {
         self.file_task(|| {
             let path = rfd::FileDialog::new()
-                .add_filter("Binary images", &["bin", "rom", "img", "BIN", "ROM"])
+                .add_filter(
+                    "Images (bin, hex, s19)",
+                    &[
+                        "bin", "rom", "img", "hex", "ihx", "s19", "s28", "s37", "srec", "mot",
+                        "BIN", "ROM", "HEX",
+                    ],
+                )
                 .add_filter("All files", &["*"])
                 .pick_file()?;
-            let r = std::fs::read(&path);
+            let r = rt809h_core::filefmt::load(&path);
             Some(FileDone::Opened(path, r))
         });
     }
@@ -437,10 +449,12 @@ impl App {
         let data = buf.data.clone();
         self.file_task(move || {
             let path = rfd::FileDialog::new()
-                .add_filter("Binary images", &["bin"])
+                .add_filter("Binary image", &["bin"])
+                .add_filter("Intel HEX", &["hex"])
+                .add_filter("Motorola S-record", &["s19", "srec"])
                 .set_file_name(default)
                 .save_file()?;
-            let r = std::fs::write(&path, data.as_slice());
+            let r = rt809h_core::filefmt::save(&path, data.as_slice());
             Some(FileDone::Saved(path, r))
         });
     }
@@ -1149,8 +1163,10 @@ impl App {
                     .color(p.dim),
             );
             ui.label(
-                RichText::new("Read a chip, open a file, or drop a .bin file onto this window.")
-                    .color(p.dim),
+                RichText::new(
+                    "Read a chip, open a file, or drop a .bin, .hex or .s19 file onto this window.",
+                )
+                .color(p.dim),
             );
             ui.add_space(8.0);
             let idle = self.busy.is_none();
