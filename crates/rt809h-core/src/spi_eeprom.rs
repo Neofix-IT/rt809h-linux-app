@@ -21,6 +21,15 @@ fn page_size(size: u32) -> usize {
     }
 }
 
+/// 25xx EEPROMs and SPI FRAM by part number (25AA/25LC, ST M95, Fujitsu MB85),
+/// as opposed to SPI flash on the same command set.
+pub fn is_eeprom_name(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    ["25AA", "25LC", "M95", "MB85", "FM25", "CY15"]
+        .iter()
+        .any(|p| n.starts_with(p))
+}
+
 impl<'a> SpiEeprom<'a> {
     pub fn new(mut bus: SpiBus<'a>, size: u32) -> Result<Self> {
         // a missing chip reads as all ones
@@ -121,6 +130,13 @@ pub fn size_from_name(name: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eeprom_names() {
+        assert!(is_eeprom_name("25LC1024@SOIC8"));
+        assert!(is_eeprom_name("MB85RS2MT"));
+        assert!(!is_eeprom_name("EN25LF05"));
+    }
 
     #[test]
     fn sizes() {

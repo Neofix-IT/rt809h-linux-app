@@ -156,6 +156,15 @@ impl VendorChip {
             {
                 Some(Driver::Spi(self.as_spi_chip()))
             }
+            // generic 25-series parts whose record carries no ID: EEPROMs and
+            // FRAM by their name, flash by the ID the chip reports
+            Family::Spi if self.algo == "25_1" && self.id == 0 && size32 > 0 => {
+                if spi_eeprom::is_eeprom_name(self.name) {
+                    Some(Driver::SpiEeprom(size32))
+                } else {
+                    Some(Driver::Spi(self.as_spi_chip()))
+                }
+            }
             Family::Spi if self.algo == "ALGO_SPINAND_1" => {
                 let ecc = self.name.contains("(ECC_EN)");
                 let geometry = spi_nand::NandGeometry::from_raw(size32, self.buffer, ecc)?;
@@ -583,6 +592,14 @@ mod tests {
         let g = find("GAL16V8D@PLCC20").unwrap();
         assert_eq!((g.level, g.ctrl, g.vcc), (0x9B, 0x8C, 0));
         assert_eq!(g.field(0x124), Some(0x14));
+        // 25-series parts without a record ID
+        assert_eq!(
+            find("25LC1024@SOIC8").unwrap().driver(),
+            Some(Driver::SpiEeprom(131072))
+        );
+        assert!(
+            matches!(find("EN25LF05@SOP8-200").and_then(|c| c.driver()), Some(Driver::Spi(c)) if c.size == 65536)
+        );
         let m = find("93C46").unwrap();
         assert_eq!(
             m.driver(),
