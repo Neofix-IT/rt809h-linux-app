@@ -5,6 +5,7 @@ pub mod chips;
 pub mod connection;
 pub mod emu;
 pub mod ene;
+pub mod filefmt;
 pub mod ftdi;
 pub mod i2c;
 pub mod image;
