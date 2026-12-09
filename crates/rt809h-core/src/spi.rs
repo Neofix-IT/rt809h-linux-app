@@ -202,6 +202,8 @@ pub struct FlashGeometry {
     pub aai: bool,
     /// SST26-style chips that need a global unlock (0x98).
     pub global_unlock: bool,
+    /// No bulk or 4 KiB erase (M45PE): erase with 64 KiB sector erases.
+    pub sector_erase_only: bool,
 }
 
 impl FlashGeometry {
@@ -357,6 +359,9 @@ impl<'a> Flash<'a> {
     }
 
     pub fn erase_chip(&mut self, progress: Progress) -> Result<()> {
+        if self.geo.sector_erase_only {
+            return self.erase_range(0, self.geo.size, progress);
+        }
         self.unprotect()?;
         self.bus.write_batch(&[&[op::WREN], &[op::CE]])?;
         // large chips can need several minutes
@@ -370,15 +375,20 @@ impl<'a> Flash<'a> {
     pub fn erase_range(&mut self, addr: u32, len: u32, progress: Progress) -> Result<()> {
         self.unprotect()?;
         let end = addr + len;
-        let mut a = addr & !0xFFF;
+        let mut a = if self.geo.sector_erase_only {
+            addr & !0xFFFF
+        } else {
+            addr & !0xFFF
+        };
         let total = (end - a) as u64;
         let start = a;
         while a < end {
-            let (opcode, step) = if a.is_multiple_of(0x10000) && end - a >= 0x10000 {
-                (op::BE_64K, 0x10000)
-            } else {
-                (op::SE_4K, 0x1000)
-            };
+            let (opcode, step) =
+                if self.geo.sector_erase_only || a.is_multiple_of(0x10000) && end - a >= 0x10000 {
+                    (op::BE_64K, 0x10000)
+                } else {
+                    (op::SE_4K, 0x1000)
+                };
             let cmd = self.addr(opcode, a);
             self.bus.write_batch(&[&[op::WREN], &cmd])?;
             self.wait_ready(Duration::from_secs(10))?;

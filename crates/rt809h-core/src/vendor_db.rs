@@ -150,6 +150,12 @@ impl VendorChip {
         }
         let size32 = u32::try_from(self.size).unwrap_or(0);
         match self.family {
+            Family::Spi if self.algo == "ALGO_45_1" && self.id != 0 && self.size > 0 => {
+                Some(Driver::Spi(Chip {
+                    family: chips::Family::PageErase,
+                    ..self.as_spi_chip()
+                }))
+            }
             Family::Spi
                 if ["25_", "ALGO_25_", "ALGO_SPI_1_OTP", "S25FL_"]
                     .iter()
@@ -611,6 +617,10 @@ mod tests {
         assert!(
             matches!(find("EN25LF05@SOP8-200").and_then(|c| c.driver()), Some(Driver::Spi(c)) if c.size == 65536)
         );
+        assert!(matches!(
+            find("M45PE16-V@SO8").and_then(|c| c.driver()),
+            Some(Driver::Spi(c)) if c.family == chips::Family::PageErase && c.geometry().sector_erase_only
+        ));
         assert!(matches!(
             find("AT45DB041B@SOIC8").and_then(|c| c.driver()),
             Some(Driver::DataFlash(d)) if d.page == 264 && d.pages() == 2048 && d.id.is_none()

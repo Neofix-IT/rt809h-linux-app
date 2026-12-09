@@ -248,6 +248,7 @@ impl Programmer {
                         sector_size: 4096,
                         aai: false,
                         global_unlock: false,
+                        sector_erase_only: false,
                     },
                     voltage.unwrap_or(probe_v),
                 )

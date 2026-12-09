@@ -15,6 +15,8 @@ pub enum Family {
     Sst25Aai,
     /// SST26VF: needs global block unlock.
     Sst26,
+    /// ST M45PE: page and 64 KiB sector erase only, no bulk erase.
+    PageErase,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,7 @@ impl Chip {
             sector_size: 4096,
             aai: self.family == Family::Sst25Aai,
             global_unlock: self.family == Family::Sst26,
+            sector_erase_only: self.family == Family::PageErase,
         }
     }
 
