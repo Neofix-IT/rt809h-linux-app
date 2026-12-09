@@ -3,6 +3,7 @@
 pub mod avr;
 pub mod chips;
 pub mod connection;
+pub mod dataflash;
 pub mod emu;
 pub mod ene;
 pub mod filefmt;

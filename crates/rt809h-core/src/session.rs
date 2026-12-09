@@ -345,6 +345,24 @@ impl Programmer {
         Ok(v)
     }
 
+    /// Power an AT45DB DataFlash and run `f` on it.
+    pub fn with_dataflash<T>(
+        &mut self,
+        part: crate::dataflash::DataFlashPart,
+        f: impl FnOnce(&mut crate::dataflash::DataFlash) -> Result<T>,
+    ) -> Result<T> {
+        self.power_spi(Voltage::V3_3)?;
+        let res = (|| {
+            let bus = SpiBus::init(&mut self.mcu.ftdi, 10_000_000)?;
+            let mut d = crate::dataflash::DataFlash::new(bus, part)?;
+            f(&mut d)
+        })();
+        let off = self.mcu.power_off(true);
+        let v = res?;
+        off?;
+        Ok(v)
+    }
+
     /// Check that a part without an ID (I2C/SPI EEPROM, SPI NAND,
     /// logic-image families) is reachable; returns a description.
     pub fn part_check(&mut self, d: &Driver) -> Result<String> {
@@ -356,6 +374,14 @@ impl Programmer {
             Driver::SpiEeprom(n) => {
                 self.with_spi_eeprom(n, |_| Ok(()))?;
                 format!("SPI EEPROM answers ({n} bytes)")
+            }
+            Driver::DataFlash(d) => {
+                let s = self.with_dataflash(d, |f| f.status())?;
+                format!(
+                    "DataFlash answers (status {s:02X}): {} pages of {} bytes",
+                    d.pages(),
+                    d.page
+                )
             }
             Driver::SpiNand(n) => {
                 self.with_spi_nand(n.voltage, n.geometry, n.id, |_| Ok(()))?;
@@ -417,6 +443,7 @@ impl Programmer {
         match *d {
             Driver::I2c(n) => self.with_eeprom(n, |e| e.read(progress)),
             Driver::SpiEeprom(n) => self.with_spi_eeprom(n, |e| e.read(progress)),
+            Driver::DataFlash(d) => self.with_dataflash(d, |f| f.read(progress)),
             Driver::SpiNand(n) => {
                 self.with_spi_nand(n.voltage, n.geometry, n.id, |f| f.read(progress))
             }
@@ -453,6 +480,7 @@ impl Programmer {
         match *d {
             Driver::I2c(n) => self.with_eeprom(n, |e| e.write(data, progress)),
             Driver::SpiEeprom(n) => self.with_spi_eeprom(n, |e| e.write(data, progress)),
+            Driver::DataFlash(d) => self.with_dataflash(d, |f| f.write(data, progress)),
             Driver::SpiNand(n) => {
                 let (bad, failed) = self.with_spi_nand(n.voltage, n.geometry, n.id, |f| {
                     note("Erasing".into());
@@ -515,6 +543,7 @@ impl Programmer {
                 let ff = vec![0xFF; n as usize];
                 self.with_spi_eeprom(n, |e| e.write(&ff, progress))
             }
+            Driver::DataFlash(d) => self.with_dataflash(d, |f| f.erase(progress)),
             Driver::SpiNand(n) => {
                 let bad = self.with_spi_nand(n.voltage, n.geometry, n.id, |f| f.erase(progress))?;
                 if !bad.is_empty() {

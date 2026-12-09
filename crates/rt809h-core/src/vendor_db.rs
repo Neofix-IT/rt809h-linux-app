@@ -98,6 +98,8 @@ pub enum Driver {
     SpiNand(SpiNandPart),
     /// 25xx/95xx SPI EEPROM of this many bytes.
     SpiEeprom(u32),
+    /// AT45DB DataFlash.
+    DataFlash(crate::dataflash::DataFlashPart),
     /// AVR microcontroller on the ISP header.
     Avr(&'static avr::AvrPart, avr::Memory),
     /// ENE embedded controller, in circuit over EDI.
@@ -112,6 +114,7 @@ impl Driver {
         match self {
             Driver::Spi(c) => c.size,
             Driver::I2c(n) | Driver::SpiEeprom(n) => *n,
+            Driver::DataFlash(d) => d.size,
             Driver::Image(_, s) => s.size,
             Driver::SpiNand(n) => n.geometry.size(),
             Driver::Avr(p, avr::Memory::Flash) => p.flash,
@@ -164,6 +167,14 @@ impl VendorChip {
                 } else {
                     Some(Driver::Spi(self.as_spi_chip()))
                 }
+            }
+            Family::Spi if self.algo.starts_with("ALGO_ISP_AT45DB") && self.buffer > 0 => {
+                let id = [(self.id >> 16) as u8, (self.id >> 8) as u8];
+                Some(Driver::DataFlash(crate::dataflash::DataFlashPart {
+                    size: size32,
+                    page: self.buffer,
+                    id: (id != [0, 0]).then_some(id),
+                }))
             }
             Family::Spi if self.algo == "ALGO_SPINAND_1" => {
                 let ecc = self.name.contains("(ECC_EN)");
@@ -600,6 +611,14 @@ mod tests {
         assert!(
             matches!(find("EN25LF05@SOP8-200").and_then(|c| c.driver()), Some(Driver::Spi(c)) if c.size == 65536)
         );
+        assert!(matches!(
+            find("AT45DB041B@SOIC8").and_then(|c| c.driver()),
+            Some(Driver::DataFlash(d)) if d.page == 264 && d.pages() == 2048 && d.id.is_none()
+        ));
+        assert!(matches!(
+            find("AT45DB161D(PAGE 512B)@MLF8").and_then(|c| c.driver()),
+            Some(Driver::DataFlash(d)) if d.page == 512 && d.id == Some([0x1F, 0x26])
+        ));
         let m = find("93C46").unwrap();
         assert_eq!(
             m.driver(),
