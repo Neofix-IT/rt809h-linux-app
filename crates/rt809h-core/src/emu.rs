@@ -12,6 +12,9 @@
 
 use std::collections::VecDeque;
 
+pub mod swd;
+pub use swd::SwdTarget;
+
 /// A chip model: sees the pin levels the host drives and returns the level
 /// it puts on the data-in line (ADBUS2).
 pub trait Chip: Send {
