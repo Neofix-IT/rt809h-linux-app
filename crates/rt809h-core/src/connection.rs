@@ -176,6 +176,27 @@ pub fn avr_updi() -> Wiring {
     }
 }
 
+/// ARM Cortex-M target on its SWD pins, wired like UPDI with SWCLK added.
+pub fn arm_swd() -> Wiring {
+    Wiring {
+        target: "microcontroller board (SWD)",
+        wires: vec![
+            (EIGHT.pad(2), "SWDIO"),
+            (EIGHT.pad(4), "GND"),
+            (EIGHT.pad(5), "SWDIO via 1 kΩ"),
+            (EIGHT.pad(6), "SWCLK"),
+        ],
+        notes: vec![
+            SHORT,
+            "Contacts of an 8-pin flash's pins 2, 4, 5 and 6: pin 2 straight to SWDIO, \
+             pin 5 through 1 kΩ to the same pin, pin 6 to SWCLK, pin 4 to GND.",
+            "Power the board from its own 3.3 V supply. If the firmware turned the SWD pins \
+             into GPIOs, hold NRST low while starting the operation and release it right \
+             after.",
+        ],
+    }
+}
+
 /// ENE KB90xx EC on its EDI pins (pin numbers for the KB9012).
 pub fn ene_edi(part: &crate::ene::EnePart) -> Wiring {
     let kb9012 = part.name == "KB9012";
@@ -338,6 +359,7 @@ pub fn diagrams(chip: Option<&VendorChip>) -> Vec<Diagram> {
         Some(Driver::Avr(..)) => vec![Diagram::Wires(avr_isp())],
         Some(Driver::Ene(p)) => vec![Diagram::Wires(ene_edi(p))],
         Some(Driver::Ite(_)) => vec![Diagram::Wires(ite_smbus())],
+        Some(Driver::Stm32(_)) => vec![Diagram::Wires(arm_swd())],
         Some(Driver::Spi(_) | Driver::SpiEeprom(_) | Driver::DataFlash(_) | Driver::SpiNand(_))
             if package(c.name).is_some_and(|p| trailing_number(p) == Some(16)) =>
         {

@@ -435,6 +435,18 @@ impl Programmer {
                     id[0], id[1]
                 )
             }
+            Driver::Stm32(p) => self.with_swd(|s| {
+                let info = crate::stm32::identify(s)?;
+                let prot = crate::stm32::is_protected(s)?;
+                let mut msg = format!("{info}");
+                if info.series() != Some(p.series) {
+                    msg.push_str(&format!("; this is not a {}", p.name));
+                }
+                if prot {
+                    msg.push_str("; read protected (Erase removes the protection)");
+                }
+                Ok(msg)
+            })?,
             Driver::Spi(_) => return Err(Error::Chip("SPI NOR flash: use detect".into())),
         })
     }
@@ -451,6 +463,7 @@ impl Programmer {
             Driver::Image(i, s) => self.image_chip_read(i, &s, progress),
             Driver::Ene(p) => self.with_ene(p, |e| e.read_flash(p, progress)),
             Driver::Ite(p) => self.with_ite(p, |d| d.read_flash(p, progress)),
+            Driver::Stm32(p) => self.with_swd(|s| crate::stm32::read(s, p, progress)),
             Driver::Avr(p, crate::avr::Memory::Flash) => {
                 self.with_avr(p, |i| i.read_flash(p, progress))
             }
@@ -517,6 +530,16 @@ impl Programmer {
             }
             Driver::Ene(p) => self.with_ene(p, |e| e.write_flash(p, data, progress)),
             Driver::Ite(p) => self.with_ite(p, |d| d.write_flash(p, data, progress)),
+            Driver::Stm32(p) => self.with_swd(|s| {
+                stm32_erase(s, p, note)?;
+                note("Programming".into());
+                // a slow clock keeps each write longer than the flash
+                // needs to program the previous one
+                s.set_clock(SWD_PROGRAM_HZ)?;
+                let r = crate::stm32::program(s, p, data, progress);
+                s.set_clock(SWD_HZ)?;
+                r
+            }),
             Driver::Avr(p, crate::avr::Memory::Flash) => self.with_avr(p, |i| {
                 note("Erasing (flash, EEPROM unless EESAVE is set, lock bits)".into());
                 i.chip_erase()?;
@@ -564,6 +587,11 @@ impl Programmer {
             Driver::Image(i, s) => self.image_chip_erase(i, &s, progress),
             Driver::Ene(p) => self.with_ene(p, |e| e.erase(p, progress)),
             Driver::Ite(p) => self.with_ite(p, |d| d.erase(p, progress)),
+            Driver::Stm32(p) => {
+                self.with_swd(|s| stm32_erase(s, p, note))?;
+                progress(1, 1);
+                Ok(())
+            }
             Driver::Avr(p, _) => {
                 note("Chip erase clears flash, EEPROM (unless EESAVE is set) and lock bits".into());
                 self.with_avr(p, |i| i.chip_erase())?;
@@ -789,6 +817,60 @@ fn names_or_unknown(names: &[&str]) -> String {
         "unknown part".to_string()
     } else {
         names.join(" / ")
+    }
+}
+
+/// SWD clock for reads and register access, and for flash programming.
+const SWD_HZ: u32 = 2_000_000;
+const SWD_PROGRAM_HZ: u32 = 400_000;
+
+/// Mass erase, or on a read protected chip remove the protection (which
+/// erases the flash as well).
+fn stm32_erase(
+    s: &mut crate::swd::Swd,
+    p: &crate::stm32::Stm32Part,
+    note: &mut dyn FnMut(String),
+) -> Result<()> {
+    if crate::stm32::is_protected(s)? {
+        note("Removing read protection (this erases the flash)".into());
+        crate::stm32::unprotect(s, p)?;
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        s.reconnect()?;
+        if crate::stm32::is_protected(s)? {
+            return Err(Error::Chip(
+                "read protection removed and flash erased; power-cycle the target to \
+                 load the new option bytes, then continue"
+                    .into(),
+            ));
+        }
+        return Ok(());
+    }
+    note("Erasing".into());
+    crate::stm32::erase(s, p)
+}
+
+impl Programmer {
+    /// Reach an ARM Cortex-M target over SWD on the socket's SPI routing
+    /// (SWCLK on SCK, SWDIO on MISO and through 1 kΩ on MOSI) and run `f`.
+    /// The target is reset and left running afterwards.
+    pub fn with_swd<T>(&mut self, f: impl FnOnce(&mut crate::swd::Swd) -> Result<T>) -> Result<T> {
+        self.power_spi(Voltage::V3_3)?;
+        self.mcu
+            .ftdi
+            .set_bitmode(0xFF, crate::ftdi::BitMode::Reset)?;
+        self.mcu
+            .ftdi
+            .set_bitmode(0xFF, crate::ftdi::BitMode::Mpsse)?;
+        let res = (|| {
+            let mut s = crate::swd::Swd::connect(&mut self.mcu.ftdi, SWD_HZ)?;
+            let r = f(&mut s);
+            let _ = s.reset_run();
+            r
+        })();
+        let off = self.mcu.power_off(true);
+        let v = res?;
+        off?;
+        Ok(v)
     }
 }
 

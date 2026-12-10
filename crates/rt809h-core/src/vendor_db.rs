@@ -106,6 +106,8 @@ pub enum Driver {
     Ene(&'static ene::EnePart),
     /// ITE embedded controller, in circuit over its SMBus debug port.
     Ite(&'static ite::ItePart),
+    /// STM32 (and compatible) microcontroller over SWD.
+    Stm32(&'static crate::stm32::Stm32Part),
 }
 
 impl Driver {
@@ -121,6 +123,7 @@ impl Driver {
             Driver::Avr(p, avr::Memory::Eeprom) => p.eeprom as u32,
             Driver::Ene(p) => p.size,
             Driver::Ite(p) => p.size,
+            Driver::Stm32(p) => p.flash,
         }
     }
 }
@@ -135,6 +138,9 @@ pub struct SpiNandPart {
 
 impl VendorChip {
     pub fn driver(&self) -> Option<Driver> {
+        if self.family == Family::Mcu && self.algo == "ARM_SWD" {
+            return crate::stm32::find(self.name).map(Driver::Stm32);
+        }
         if self.family == Family::Mcu && self.algo == "ALGO_KB9012" {
             if let Some(p) = ene::find(self.name) {
                 return Some(Driver::Ene(p));
@@ -496,6 +502,23 @@ pub fn all() -> &'static [VendorChip] {
                 vcc: 0,
                 extra: "",
             }))
+            .chain(crate::stm32::PARTS.iter().map(|p| VendorChip {
+                family: Family::Mcu,
+                maker: p.maker(),
+                name: p.name,
+                size: p.flash as u64,
+                id: 0,
+                algo: "ARM_SWD",
+                t_erase: 0,
+                t_program: 0,
+                buffer: 0,
+                page: 0,
+                level: 0,
+                ctrl: 0,
+                vpp: 0,
+                vcc: 0,
+                extra: "",
+            }))
             .collect()
     })
 }
@@ -577,7 +600,12 @@ mod tests {
             .lines()
             .filter(|l| !l.starts_with('#') && !l.is_empty())
             .count();
-        assert_eq!(all().len() - avr::all_parts().count(), rows);
+        assert_eq!(
+            all().len() - avr::all_parts().count() - crate::stm32::PARTS.len(),
+            rows
+        );
+        let st = find("STM32F103x8").unwrap();
+        assert!(matches!(st.driver(), Some(Driver::Stm32(p)) if p.flash == 65536));
         assert!(all().iter().any(|c| c.size > u32::MAX as u64));
         let c = find("W25Q128BV@WSON8").unwrap();
         assert_eq!(c.id, 0xEF4018);
