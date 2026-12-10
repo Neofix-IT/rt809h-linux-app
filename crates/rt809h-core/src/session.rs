@@ -524,9 +524,8 @@ impl Programmer {
                     .into(),
             )),
             Driver::Image(i, s) => {
-                let mut full = data.to_vec();
-                full.resize(s.size as usize, 0xFF);
-                self.image_chip_write(i, &s, &full, progress)
+                let stream = s.unplace(data);
+                self.image_chip_write(i, &s, &stream, progress, note)
             }
             Driver::Ene(p) => self.with_ene(p, |e| e.write_flash(p, data, progress)),
             Driver::Ite(p) => self.with_ite(p, |d| d.write_flash(p, data, progress)),
@@ -584,7 +583,7 @@ impl Programmer {
                     .unwrap_or_default()
                     .into(),
             )),
-            Driver::Image(i, s) => self.image_chip_erase(i, &s, progress),
+            Driver::Image(i, s) => self.image_chip_erase(i, &s, progress, note),
             Driver::Ene(p) => self.with_ene(p, |e| e.erase(p, progress)),
             Driver::Ite(p) => self.with_ite(p, |d| d.erase(p, progress)),
             Driver::Stm32(p) => {
@@ -988,24 +987,55 @@ impl Programmer {
         .map(|stream| setup.place(stream))
     }
 
-    /// Program a part that runs on a logic image (whole chip).
+    /// Program a part that runs on a logic image (whole chip) from its
+    /// read-format stream. Microcontrollers and PLDs are erased first, as
+    /// the vendor software does; images that keep the configuration bytes
+    /// apart get them once more after programming.
     pub fn image_chip_write(
         &mut self,
         image: &str,
         setup: &crate::image::Setup,
-        data: &[u8],
+        stream: &[u8],
         progress: crate::spi::Progress,
+        note: &mut dyn FnMut(String),
     ) -> Result<()> {
-        if data.len() != setup.size as usize {
+        use crate::image::{mcu, pld};
+        if stream.len() != setup.size as usize {
             return Err(Error::Chip(format!(
                 "image is {} bytes, chip holds {}",
-                data.len(),
+                stream.len(),
                 setup.size
             )));
         }
-        self.with_image(image, setup, |m| {
-            m.image_program(setup.tail(), data, progress)
-        })
+        let erase = mcu::is_image(image) || pld::is_image(image);
+        let config = mcu::config_after_write(image).then(|| {
+            let n = (setup.config as usize).min(stream.len());
+            &stream[stream.len() - n..]
+        });
+        let written = self.with_image(image, setup, |m| {
+            if mcu::is_image(image) {
+                check_image_id(m, setup)?;
+            }
+            if erase {
+                note("Erasing".into());
+                let st = m.image_erase(setup)?;
+                log::debug!("erase status {st:02X}");
+                note("Programming".into());
+            }
+            m.image_program(setup.tail(), stream, progress)?;
+            match config {
+                Some(c) if !c.is_empty() => Ok(Some((c, m.image_write_config(setup.tail(), c)?))),
+                _ => Ok(None),
+            }
+        })?;
+        if let Some((want, got)) = written {
+            note(format!(
+                "Configuration bytes {} programmed (the programmer reports {})",
+                hex_bytes(want),
+                hex_bytes(&got)
+            ));
+        }
+        Ok(())
     }
 
     /// Erase a part that runs on a logic image and confirm it reads blank.
@@ -1014,9 +1044,16 @@ impl Programmer {
         image: &str,
         setup: &crate::image::Setup,
         progress: crate::spi::Progress,
+        note: &mut dyn FnMut(String),
     ) -> Result<()> {
-        let st = self.with_image(image, setup, |m| m.image_erase(setup))?;
+        let st = self.with_image(image, setup, |m| {
+            if crate::image::mcu::is_image(image) {
+                check_image_id(m, setup)?;
+            }
+            m.image_erase(setup)
+        })?;
         log::debug!("erase status {st:02X}");
+        note("Checking that the chip is blank".into());
         let back = self.image_chip_read(image, setup, progress)?;
         match back.iter().position(|&b| b != 0xFF) {
             None => Ok(()),
@@ -1033,8 +1070,39 @@ impl Programmer {
     /// Program a Microwire (93xx) EEPROM (whole chip).
     pub fn microwire_write(&mut self, data: &[u8], progress: crate::spi::Progress) -> Result<()> {
         use crate::image::microwire as mw;
-        self.image_chip_write(mw::IMAGE, &mw::setup(data.len() as u32), data, progress)
+        self.image_chip_write(
+            mw::IMAGE,
+            &mw::setup(data.len() as u32),
+            data,
+            progress,
+            &mut |_| {},
+        )
     }
+}
+
+/// The `61` ID check the vendor software runs before erasing or
+/// programming a microcontroller.
+fn check_image_id(m: &mut Mcu, setup: &crate::image::Setup) -> Result<()> {
+    let Some(want) = setup.id else {
+        return Ok(());
+    };
+    let want = want.bytes();
+    let got = m.image_read_id(setup.tail())?;
+    let id = &got[..want.len()];
+    if id == want {
+        return Ok(());
+    }
+    Err(Error::Chip(
+        if id.iter().all(|&b| b == 0xFF) || id.iter().all(|&b| b == 0) {
+            "no answer to the ID read; check the chip and its adapter".into()
+        } else {
+            format!(
+                "chip ID {} does not match the selected part ({})",
+                hex_bytes(id),
+                hex_bytes(want)
+            )
+        },
+    ))
 }
 
 fn hex_bytes(b: &[u8]) -> String {

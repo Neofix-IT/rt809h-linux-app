@@ -117,7 +117,7 @@ impl Driver {
             Driver::Spi(c) => c.size,
             Driver::I2c(n) | Driver::SpiEeprom(n) => *n,
             Driver::DataFlash(d) => d.size,
-            Driver::Image(_, s) => s.size,
+            Driver::Image(_, s) => s.buffer_size(),
             Driver::SpiNand(n) => n.geometry.size(),
             Driver::Avr(p, avr::Memory::Flash) => p.flash,
             Driver::Avr(p, avr::Memory::Eeprom) => p.eeprom as u32,
@@ -1014,7 +1014,8 @@ mod tests {
             panic!("no image driver")
         };
         assert_eq!(s.id.unwrap().bytes(), [0xFF, 0x52, 0x1E]);
-        assert!(!image::writable(c.algo));
+        assert!(image::writable(c.algo));
+        assert!(!image::writable("ALGO_PIC18F4XXX"));
         // PIC18: the stream lands at the hex-file addresses
         let c = find("PIC18F4520@DIP40").unwrap();
         let Some(Driver::Image(_, s)) = c.driver() else {
@@ -1028,6 +1029,10 @@ mod tests {
         assert_eq!(&buf[0x30_0000..0x30_000E], &stream[0x8008..0x8016]);
         assert_eq!(&buf[0xF0_0000..], &stream[0x8016..]);
         assert_eq!(buf[0x8000], 0xFF);
+        // and a buffer goes back to the stream for programming
+        assert_eq!(s.buffer_size() as u64, c.size);
+        assert_eq!(s.unplace(&buf), stream);
+        assert_eq!(s.unplace(&buf[..0x100]).len(), s.size as usize);
         let c = find("PIC18F2410@DIP28").unwrap();
         let Some(Driver::Image(_, s)) = c.driver() else {
             panic!("no image driver")

@@ -167,6 +167,19 @@ impl Mcu {
         }
     }
 
+    /// Program the configuration / lock bytes (`9A`, after the verify pass
+    /// on images that keep them apart); the image answers with as many bytes,
+    /// the bytes it wrote (`FF` where a byte has no fuse behind it).
+    pub fn image_write_config(&mut self, tail: [u8; 5], config: &[u8]) -> Result<Vec<u8>> {
+        self.command(mcu::CMD_CONFIG, 0x00, 0x00, tail)?;
+        self.ftdi.write(config)?;
+        let prev = self.ftdi.read_timeout;
+        self.ftdi.read_timeout = Duration::from_secs(10);
+        let r = self.ftdi.read_exact(config.len());
+        self.ftdi.read_timeout = prev;
+        r
+    }
+
     /// Start a whole-chip erase and wait for the image's one-byte reply.
     ///
     /// The image waits up to the part's erase timeout (units of 10 ms) and
@@ -319,6 +332,32 @@ impl Setup {
         buf
     }
 
+    /// The whole-chip stream for a buffer laid out by [`Setup::place`].
+    pub fn unplace(&self, buf: &[u8]) -> Vec<u8> {
+        let Some(l) = &self.layout else {
+            let mut s = buf.to_vec();
+            s.resize(self.size as usize, 0xFF);
+            return s;
+        };
+        let mut stream = Vec::with_capacity(self.size as usize);
+        for &(addr, len) in &l.parts {
+            let (a, n) = (addr as usize, len as usize);
+            let at = stream.len();
+            stream.resize(at + n, 0xFF);
+            let have = buf.len().saturating_sub(a).min(n);
+            if have > 0 {
+                stream[at..at + have].copy_from_slice(&buf[a..a + have]);
+            }
+        }
+        stream
+    }
+
+    /// Buffer bytes of the part (the stream size unless regions are placed
+    /// apart).
+    pub fn buffer_size(&self) -> u32 {
+        self.layout.map_or(self.size, |l| l.size)
+    }
+
     /// Frame tail for image-mode commands.
     pub fn tail(&self) -> [u8; 5] {
         tail(self.profile.tail0)
@@ -462,6 +501,48 @@ pub mod mcu {
 
     pub fn is_image(image: &str) -> bool {
         IMAGES.contains(&image)
+    }
+
+    /// Images whose erase and program flows were captured from the vendor
+    /// software: ID check `61`, erase `85`, program `7A` with the read
+    /// stream, verify `6A`.
+    pub const WRITABLE: &[&str] = &[
+        "ALGO_AT89C2051",
+        "ALGO_AT89C52",
+        "ALGO_AT89C55WD",
+        "ALGO_AT89S8253",
+        "ALGO_ATMEL_ATMEGA",
+        "ALGO_PIC12F508",
+        "ALGO_PIC12F683",
+        "ALGO_PIC16F527",
+        "ALGO_PIC16F54",
+        "ALGO_PIC16F616",
+        "ALGO_S3F9454",
+        "ALGO_W78E65",
+        "ALGO_W78E65_40",
+        "ALGO_W79E632",
+        "ALGO_W79E632_40",
+    ];
+
+    /// Images that program the configuration / lock bytes (the end of the
+    /// stream) once more with `9A` after the verify pass.
+    pub const CONFIG_AFTER_WRITE: &[&str] = &[
+        "ALGO_AT89S8253",
+        "ALGO_ATMEL_ATMEGA",
+        "ALGO_W78E65",
+        "ALGO_W78E65_40",
+        "ALGO_W79E632",
+        "ALGO_W79E632_40",
+    ];
+
+    pub const CMD_CONFIG: u8 = 0x9A;
+
+    pub fn writable(image: &str) -> bool {
+        WRITABLE.contains(&image)
+    }
+
+    pub fn config_after_write(image: &str) -> bool {
+        CONFIG_AFTER_WRITE.contains(&image)
     }
 }
 
@@ -695,9 +776,7 @@ pub fn read_only_reason(image: &str, erase: bool) -> Option<&'static str> {
             "Erasing and programming parallel NAND is not supported yet; reading and \
              verifying work",
         )
-    } else if pld::is_image(image) {
-        Some("Erasing and programming PLDs is not supported yet; reading and verifying work")
-    } else if mcu::is_image(image) {
+    } else if mcu::is_image(image) && !mcu::writable(image) {
         Some(
             "Erasing and programming this microcontroller is not supported yet; reading \
              and verifying work",
