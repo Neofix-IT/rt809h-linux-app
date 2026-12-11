@@ -54,7 +54,22 @@ pub struct SwdTarget {
     // AP
     csw: u32,
     tar: u32,
-    mem: Stm32Model,
+    mem: Box<dyn Target>,
+}
+
+/// The chip behind the debug port: memory seen through the MEM-AP (AP 0)
+/// and an optional vendor access port at AP 1.
+trait Target: Send {
+    /// a word at an aligned address; None = bus error
+    fn read(&mut self, addr: u32) -> Option<u32>;
+    /// false = bus error
+    fn write(&mut self, addr: u32, size: u32, value: u32) -> bool;
+    fn ap1_read(&mut self, _reg: u32) -> u32 {
+        0
+    }
+    fn ap1_write(&mut self, _reg: u32, _value: u32) {}
+    fn protect(&mut self);
+    fn describe(&self) -> String;
 }
 
 const STICKYORUN: u32 = 1 << 1;
@@ -68,6 +83,20 @@ impl SwdTarget {
         } else {
             0x1BA0_1477
         };
+        Self::with(dpidr, Box::new(Stm32Model::new(series, flash)))
+    }
+
+    /// An nRF52 with its CTRL-AP; `flash` bytes in 4 KiB pages.
+    pub fn nrf52(part: u32, flash: usize) -> Self {
+        Self::with(0x2BA0_1477, Box::new(NrfModel::new(part, flash, 4096)))
+    }
+
+    /// An nRF51 (1 KiB pages, no CTRL-AP).
+    pub fn nrf51(flash: usize) -> Self {
+        Self::with(0x0BB1_1477, Box::new(NrfModel::new(0, flash, 1024)))
+    }
+
+    fn with(dpidr: u32, mem: Box<dyn Target>) -> Self {
         SwdTarget {
             clk: false,
             swd: false,
@@ -86,14 +115,13 @@ impl SwdTarget {
             rdbuff: 0,
             csw: 0x0300_0040,
             tar: 0,
-            mem: Stm32Model::new(series, flash),
+            mem,
         }
     }
 
-    /// Set read protection (level 1), as if the option bytes said so.
+    /// Turn on read protection (STM32 level 1, nRF APPROTECT / PALL).
     pub fn protect(&mut self) {
-        self.mem.opt_rdp = 0xBB;
-        self.mem.protected = true;
+        self.mem.protect();
     }
 
     fn edge(&mut self, b: bool) {
@@ -224,6 +252,11 @@ impl SwdTarget {
 
     fn ap_read(&mut self, reg: u8) -> u32 {
         let addr = (self.select >> 4 & 0xF) << 4 | reg as u32;
+        match self.select >> 24 {
+            0 => {}
+            1 => return self.mem.ap1_read(addr),
+            _ => return 0,
+        }
         match addr {
             0x00 => self.csw | 0x40,
             0x04 => self.tar,
@@ -272,6 +305,11 @@ impl SwdTarget {
             return;
         }
         let addr = (self.select >> 4 & 0xF) << 4 | reg as u32;
+        match self.select >> 24 {
+            0 => {}
+            1 => return self.mem.ap1_write(addr, v),
+            _ => return,
+        }
         match addr {
             0x00 => self.csw = v & 0xFF00_0037,
             0x04 => self.tar = v,
@@ -309,15 +347,208 @@ impl Chip for SwdTarget {
     }
 
     fn describe(&self) -> String {
+        format!("SWD target, {}", self.mem.describe())
+    }
+}
+
+/// nRF51/nRF52: NVMC flash controller, FICR identity, UICR, and on nRF52
+/// the CTRL-AP that erases a protected chip.
+struct NrfModel {
+    part: u32,
+    page: usize,
+    flash: Vec<u8>,
+    uicr: Vec<u8>,
+    config: u32,
+    busy: u32,
+    protected: bool,
+    erase_status: u32,
+}
+
+const NVMC: u32 = 0x4001_E000;
+
+impl NrfModel {
+    fn new(part: u32, size: usize, page: usize) -> Self {
+        NrfModel {
+            part,
+            page,
+            flash: (0..size).map(pattern).collect(),
+            uicr: vec![0xFF; 0x400],
+            config: 0,
+            busy: 0,
+            protected: false,
+            erase_status: 0,
+        }
+    }
+
+    fn nrf52(&self) -> bool {
+        self.part != 0
+    }
+
+    fn erase_all(&mut self) {
+        self.flash.fill(0xFF);
+        self.uicr.fill(0xFF);
+        self.busy = 3;
+        if !self.nrf52() {
+            // PALL lives in the UICR
+            self.protected = false;
+        }
+    }
+}
+
+impl Target for NrfModel {
+    fn read(&mut self, a: u32) -> Option<u32> {
+        let n = self.flash.len() as u32;
+        let word = |m: &[u8], i: usize| u32::from_le_bytes(m[i..i + 4].try_into().unwrap());
+        if self.protected && self.nrf52() {
+            // the MEM-AP is closed off completely
+            return None;
+        }
+        if a < n {
+            // nRF51 PALL: code memory reads as zero
+            return Some(if self.protected {
+                0
+            } else {
+                word(&self.flash, a as usize)
+            });
+        }
+        if (0x1000_1000..0x1000_1400).contains(&a) {
+            return Some(word(&self.uicr, (a - 0x1000_1000) as usize));
+        }
+        Some(match a {
+            0x1000_0010 => self.page as u32,
+            0x1000_0014 => n / self.page as u32,
+            0x1000_0100 if self.nrf52() => self.part,
+            0x1000_0110 if self.nrf52() => n / 1024,
+            0xE000_ED00 => {
+                if self.nrf52() {
+                    0x410F_C241
+                } else {
+                    0x410C_C200
+                }
+            }
+            _ if a == NVMC + 0x400 => {
+                if self.busy > 0 {
+                    self.busy -= 1;
+                    0
+                } else {
+                    1
+                }
+            }
+            _ if a == NVMC + 0x504 => self.config,
+            _ => 0,
+        })
+    }
+
+    fn write(&mut self, a: u32, size: u32, v: u32) -> bool {
+        if self.protected && self.nrf52() {
+            return false;
+        }
+        let n = self.flash.len() as u32;
+        let in_uicr = (0x1000_1000..0x1000_1400).contains(&a);
+        if a < n || in_uicr {
+            // programming only clears bits, one word at a time, with WEN
+            if self.config != 1 || size != 4 || a % 4 != 0 {
+                return true;
+            }
+            let (mem, i) = if in_uicr {
+                (&mut self.uicr, (a - 0x1000_1000) as usize)
+            } else {
+                (&mut self.flash, a as usize)
+            };
+            for (k, b) in v.to_le_bytes().iter().enumerate() {
+                mem[i + k] &= b;
+            }
+            self.busy = 1;
+            return true;
+        }
+        match a {
+            _ if a == NVMC + 0x504 => self.config = v & 3,
+            _ if a == NVMC + 0x50C && v & 1 != 0 && self.config == 2 => self.erase_all(),
+            _ => {}
+        }
+        true
+    }
+
+    fn ap1_read(&mut self, reg: u32) -> u32 {
+        if !self.nrf52() {
+            return 0;
+        }
+        match reg {
+            0x08 => {
+                if self.erase_status > 0 {
+                    self.erase_status -= 1;
+                    1
+                } else {
+                    0
+                }
+            }
+            0x0C => !self.protected as u32,
+            0xFC => 0x0288_0000,
+            _ => 0,
+        }
+    }
+
+    fn ap1_write(&mut self, reg: u32, v: u32) {
+        if !self.nrf52() {
+            return;
+        }
+        match reg {
+            0x04 if v & 1 != 0 => {
+                self.erase_all();
+                self.erase_status = 3;
+            }
+            // RESET: a reset after ERASEALL comes up unprotected
+            0x00 if v & 1 == 0 && self.uicr[0x208..0x20C] == [0xFF; 4] => {
+                self.protected = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn protect(&mut self) {
+        self.protected = true;
+        if self.nrf52() {
+            // UICR APPROTECT
+            self.uicr[0x208..0x20C].copy_from_slice(&[0; 4]);
+        } else {
+            // UICR RBPCONF PALL
+            self.uicr[0x005] = 0;
+        }
+    }
+
+    fn describe(&self) -> String {
         format!(
-            "SWD target, STM32 {:?} model, {} KiB flash",
-            self.mem.series,
-            self.mem.flash.len() / 1024
+            "nRF5 model ({}), {} KiB flash",
+            if self.nrf52() { "nRF52" } else { "nRF51" },
+            self.flash.len() / 1024
         )
     }
 }
 
 /// Memory map and flash controller of the modelled chip.
+impl Target for Stm32Model {
+    fn read(&mut self, addr: u32) -> Option<u32> {
+        Stm32Model::read(self, addr)
+    }
+
+    fn write(&mut self, addr: u32, size: u32, value: u32) -> bool {
+        Stm32Model::write(self, addr, size, value)
+    }
+
+    fn protect(&mut self) {
+        self.opt_rdp = 0xBB;
+        self.protected = true;
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "STM32 {:?} model, {} KiB flash",
+            self.series,
+            self.flash.len() / 1024
+        )
+    }
+}
+
 struct Stm32Model {
     series: Series,
     flash: Vec<u8>,

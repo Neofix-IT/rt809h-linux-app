@@ -298,6 +298,60 @@ impl<'a> Swd<'a> {
         .map(|_| ())
     }
 
+    /// Read register `reg` (bank included) of access port `apsel`.
+    pub fn ap_read(&mut self, apsel: u8, reg: u8) -> Result<u32> {
+        let sel = (apsel as u32) << 24 | (reg & 0xF0) as u32;
+        self.select = Some(sel);
+        let q = [
+            Txn {
+                ap: false,
+                reg: dp::SELECT,
+                op: Op::Write(sel),
+            },
+            Txn {
+                ap: true,
+                reg: reg & 0xC,
+                op: Op::Read,
+            },
+            Txn {
+                ap: false,
+                reg: dp::RDBUFF,
+                op: Op::Read,
+            },
+        ];
+        match self.run(&q) {
+            Ok(v) => Ok(v[1]),
+            Err(e) => {
+                self.forget();
+                Err(e)
+            }
+        }
+    }
+
+    /// Write register `reg` (bank included) of access port `apsel`.
+    pub fn ap_write(&mut self, apsel: u8, reg: u8, v: u32) -> Result<()> {
+        let sel = (apsel as u32) << 24 | (reg & 0xF0) as u32;
+        self.select = Some(sel);
+        let q = [
+            Txn {
+                ap: false,
+                reg: dp::SELECT,
+                op: Op::Write(sel),
+            },
+            Txn {
+                ap: true,
+                reg: reg & 0xC,
+                op: Op::Write(v),
+            },
+            Txn {
+                ap: false,
+                reg: dp::RDBUFF,
+                op: Op::Read,
+            },
+        ];
+        self.run(&q).map(|_| ()).inspect_err(|_| self.forget())
+    }
+
     /// Transactions that select AP 0 bank 0 and set CSW, if not done yet.
     fn setup(&mut self, csw: u32, q: &mut Vec<Txn>) {
         if self.select != Some(0) {
