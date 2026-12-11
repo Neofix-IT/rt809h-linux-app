@@ -90,8 +90,8 @@ pub struct VendorChip {
 pub enum Driver {
     /// 25-series SPI NOR flash with the standard command set.
     Spi(Chip),
-    /// 24xx I2C EEPROM of this many bytes.
-    I2c(u32),
+    /// 24xx I2C EEPROM.
+    I2c(i2c::EepromGeometry),
     /// Runs on a logic image inside the programmer.
     Image(&'static str, image::Setup),
     /// SPI NAND flash (raw pages, spare area included).
@@ -115,7 +115,8 @@ impl Driver {
     pub fn size(&self) -> u32 {
         match self {
             Driver::Spi(c) => c.size,
-            Driver::I2c(n) | Driver::SpiEeprom(n) => *n,
+            Driver::I2c(g) => g.size,
+            Driver::SpiEeprom(n) => *n,
             Driver::DataFlash(d) => d.size,
             Driver::Image(_, s) => s.buffer_size(),
             Driver::SpiNand(n) => n.geometry.size(),
@@ -205,9 +206,8 @@ impl VendorChip {
             Family::Spi if self.algo.starts_with("SPI_95") => spi_eeprom::size_from_name(self.name)
                 .or((size32 > 0).then_some(size32))
                 .map(Driver::SpiEeprom),
-            Family::I2c if self.algo.starts_with("24_") => {
-                i2c::size_from_name(self.name).map(Driver::I2c)
-            }
+            Family::I2c if self.algo.starts_with("24_") => i2c::size_from_name(self.name)
+                .map(|n| Driver::I2c(i2c::EepromGeometry::for_part(self.name, n))),
             Family::Spi | Family::I2c | Family::OneWire => None,
             Family::Nand if image::nand::is_image(self.algo) => self.nand_setup(size32),
             Family::Pld if image::pld::is_image(self.algo) => self
@@ -611,7 +611,9 @@ mod tests {
         assert_eq!(c.id, 0xEF4018);
         assert!(matches!(c.driver(), Some(Driver::Spi(_))));
         let e = find("AT24C02D").unwrap();
-        assert_eq!(e.driver(), Some(Driver::I2c(256)));
+        assert_eq!(e.driver().map(|d| d.size()), Some(256));
+        let m = find("24LC1025@SOIC8").unwrap();
+        assert!(matches!(m.driver(), Some(Driver::I2c(g)) if g.block_shift == 3));
         let n = find("SST39SF040").unwrap();
         assert_eq!(
             n.driver(),

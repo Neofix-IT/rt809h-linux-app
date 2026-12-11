@@ -21,6 +21,10 @@ pub struct EepromGeometry {
     /// word address bytes after the device address (1 or 2)
     pub addr_bytes: u8,
     pub page: u32,
+    /// address bits covered by the word address; higher bits select a block
+    pub span: u8,
+    /// device address bit that takes the lowest block bit (1 = A0, 3 = A2)
+    pub block_shift: u8,
 }
 
 impl EepromGeometry {
@@ -37,14 +41,34 @@ impl EepromGeometry {
             size,
             addr_bytes,
             page,
+            span: if addr_bytes == 1 { 8 } else { 16 },
+            block_shift: 1,
         }
     }
 
+    /// Geometry of a named part: Microchip's 24xx1025 and 24xx515 take the
+    /// block bit in the A2 position (the 515 has 32 KiB blocks).
+    pub fn for_part(name: &str, size: u32) -> Self {
+        let mut g = Self::for_size(size);
+        let base = name
+            .split(['@', '('])
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let microchip = ["24AA", "24LC", "24FC"].iter().any(|p| base.starts_with(p));
+        if microchip && base[4..].starts_with("1025") {
+            g.block_shift = 3;
+        } else if microchip && base[4..].starts_with("515") {
+            g.block_shift = 3;
+            g.span = 15;
+        }
+        g
+    }
+
     /// Device address byte (write) for a memory address: upper address bits
-    /// that do not fit the word address go into A0..A2.
+    /// that do not fit the word address go into the block bits.
     fn device(&self, addr: u32) -> u8 {
-        let span = if self.addr_bytes == 1 { 8 } else { 16 };
-        0xA0 | (((addr >> span) & 7) as u8) << 1
+        0xA0 | ((((addr >> self.span) & 7) as u8) << self.block_shift) & 0x0E
     }
 
     fn word(&self, addr: u32) -> Vec<u8> {
@@ -58,11 +82,7 @@ impl EepromGeometry {
     /// Largest block that can be read without crossing a device address
     /// boundary.
     fn read_block(&self) -> u32 {
-        if self.addr_bytes == 1 {
-            256
-        } else {
-            65536
-        }
+        1 << self.span
     }
 }
 
@@ -336,8 +356,29 @@ pub(crate) fn series_size(rest: &str) -> Option<u32> {
         let k: u32 = d.parse().ok()?;
         (d.len() >= 2 && k.is_power_of_two() && (1..=512).contains(&k)).then_some(k * 128)
     };
+    if letters == "V" || letters == "VN" {
+        // Cypress/Ramtron FM24V FRAM: 01/02/05/10 = 128 kbit .. 1 Mbit
+        return match digits.as_str() {
+            "01" => Some(16 * 1024),
+            "02" => Some(32 * 1024),
+            "05" => Some(64 * 1024),
+            "10" => Some(128 * 1024),
+            _ => None,
+        };
+    }
+    if letters == "MAC" {
+        // AT24MAC402/602: 2 kbit EEPROM plus a factory EUI
+        return matches!(digits.as_str(), "402" | "602").then_some(256);
+    }
     match digits.as_str() {
         "00" => Some(16),
+        "09" => Some(1024),
+        "11" | "61" => Some(128),
+        "22" | "211" | "62" => Some(256),
+        "33" => Some(4096),
+        "129" => Some(16 * 1024),
+        "257" => Some(32 * 1024),
+        "515" => Some(64 * 1024),
         "21" | "014" => Some(128),
         "52" => Some(256),
         "024" | "025" | "03" => Some(256),
@@ -378,6 +419,13 @@ mod tests {
         assert_eq!(size_from_name("S524AD0XD1"), None);
         assert_eq!(size_from_name("BR24G1M-3A"), Some(131072));
         assert_eq!(size_from_name("24LCS52"), Some(256));
+        assert_eq!(size_from_name("FM24V02A@SOIC8-150"), Some(32768));
+        assert_eq!(size_from_name("FM24VN10"), Some(131072));
+        assert_eq!(size_from_name("24LC515"), Some(65536));
+        assert_eq!(size_from_name("NM24C09F"), Some(1024));
+        assert_eq!(size_from_name("24LCS22A"), Some(256));
+        assert_eq!(size_from_name("AT24MAC602"), Some(256));
+        assert_eq!(size_from_name("CAT24WC257"), Some(32768));
     }
 
     fn roundtrip(size: u32) {
@@ -399,6 +447,22 @@ mod tests {
         for size in [16, 128, 256, 512, 2048, 8192, 32768, 131072] {
             roundtrip(size);
         }
+    }
+
+    #[test]
+    fn microchip_block_bit() {
+        for (name, size, span) in [("24LC1025@SOIC8", 131072, 16), ("24AA515", 65536, 15)] {
+            let chip = crate::emu::I2cEeprom::with_a2_block(size as usize, span);
+            let mut emu = crate::emu::Mpsse::new(Box::new(chip));
+            let bus = I2cBus::init(&mut emu).unwrap();
+            let g = EepromGeometry::for_part(name, size);
+            assert_eq!(g.block_shift, 3);
+            let mut e = Eeprom::new(bus, g);
+            let mut p = |_: u64, _: u64| true;
+            let want: Vec<u8> = (0..size as usize).map(crate::emu::pattern).collect();
+            assert_eq!(e.read(&mut p).unwrap(), want, "{name}");
+        }
+        assert_eq!(EepromGeometry::for_part("24LC1026", 131072).block_shift, 1);
     }
 
     #[test]

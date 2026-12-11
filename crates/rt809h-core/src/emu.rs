@@ -268,9 +268,21 @@ pub struct I2cEeprom {
     drive_low: bool,
     reading: bool,
     events: Vec<String>,
+    /// Microchip 24xx1025/515: block bit in the A2 position, blocks of
+    /// 2^n bytes
+    block_a2: Option<u32>,
 }
 
 impl I2cEeprom {
+    /// A part that takes its block bit in the A2 position (24xx1025 with
+    /// `span` 16, 24xx515 with 15).
+    pub fn with_a2_block(size: usize, span: u32) -> Self {
+        I2cEeprom {
+            block_a2: Some(span),
+            ..Self::new(size)
+        }
+    }
+
     pub fn new(size: usize) -> Self {
         let (addr_bytes, page) = match size {
             0..=256 => (1, 8),
@@ -295,6 +307,7 @@ impl I2cEeprom {
             drive_low: false,
             reading: false,
             events: Vec::new(),
+            block_a2: None,
         }
     }
 
@@ -309,11 +322,17 @@ impl I2cEeprom {
             return false;
         }
         let a = (dev >> 1) & 7;
+        if self.block_a2.is_some() {
+            return a & 3 == 0;
+        }
         // pins A0..A2 tied low; bits used for memory blocks are free
         a >> self.block_bits() == 0
     }
 
     fn base(&self) -> usize {
+        if let Some(span) = self.block_a2 {
+            return (((self.dev >> 3) & 1) as usize) << span;
+        }
         let blk = ((self.dev >> 1) & 7) as usize & ((1 << self.block_bits()) - 1);
         blk << (8 * self.addr_bytes)
     }
@@ -337,6 +356,9 @@ impl I2cEeprom {
             let mut a = 0usize;
             for x in &self.rx {
                 a = a << 8 | *x as usize;
+            }
+            if let Some(span) = self.block_a2 {
+                a &= (1 << span) - 1;
             }
             self.ptr = (self.base() | a) % self.mem.len();
             self.events.push(format!("i2c: addr {:#x}", self.ptr));

@@ -368,8 +368,9 @@ impl Programmer {
     /// logic-image families) is reachable; returns a description.
     pub fn part_check(&mut self, d: &Driver) -> Result<String> {
         Ok(match *d {
-            Driver::I2c(n) => {
-                self.with_eeprom(n, |_| Ok(()))?;
+            Driver::I2c(g) => {
+                let n = g.size;
+                self.with_eeprom(g, |_| Ok(()))?;
                 format!("I2C EEPROM answers ({n} bytes)")
             }
             Driver::SpiEeprom(n) => {
@@ -454,7 +455,7 @@ impl Programmer {
     /// Read a part without an ID completely.
     pub fn part_read(&mut self, d: &Driver, progress: crate::spi::Progress) -> Result<Vec<u8>> {
         match *d {
-            Driver::I2c(n) => self.with_eeprom(n, |e| e.read(progress)),
+            Driver::I2c(g) => self.with_eeprom(g, |e| e.read(progress)),
             Driver::SpiEeprom(n) => self.with_spi_eeprom(n, |e| e.read(progress)),
             Driver::DataFlash(d) => self.with_dataflash(d, |f| f.read(progress)),
             Driver::SpiNand(n) => {
@@ -492,7 +493,7 @@ impl Programmer {
             )));
         }
         match *d {
-            Driver::I2c(n) => self.with_eeprom(n, |e| e.write(data, progress)),
+            Driver::I2c(g) => self.with_eeprom(g, |e| e.write(data, progress)),
             Driver::SpiEeprom(n) => self.with_spi_eeprom(n, |e| e.write(data, progress)),
             Driver::DataFlash(d) => self.with_dataflash(d, |f| f.write(data, progress)),
             Driver::SpiNand(n) => {
@@ -561,7 +562,7 @@ impl Programmer {
         note: &mut dyn FnMut(String),
     ) -> Result<()> {
         match *d {
-            Driver::I2c(n) => self.with_eeprom(n, |e| e.erase(progress)),
+            Driver::I2c(g) => self.with_eeprom(g, |e| e.erase(progress)),
             Driver::SpiEeprom(n) => {
                 let ff = vec![0xFF; n as usize];
                 self.with_spi_eeprom(n, |e| e.write(&ff, progress))
@@ -636,7 +637,7 @@ impl Programmer {
     /// is always switched off afterwards.
     pub fn with_eeprom<T>(
         &mut self,
-        size: u32,
+        geo: EepromGeometry,
         f: impl FnOnce(&mut Eeprom) -> Result<T>,
     ) -> Result<T> {
         // the routing byte seen in captures is 00; try the variants with the
@@ -645,7 +646,6 @@ impl Programmer {
             Some(m) => vec![m],
             None => vec![0x00, 0x80, 0xC0],
         };
-        let geo = EepromGeometry::for_size(size);
         let mut f = Some(f);
         let mut last =
             Error::Chip("The EEPROM does not answer. Check orientation and contact.".into());
