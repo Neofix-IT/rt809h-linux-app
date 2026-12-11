@@ -11,6 +11,7 @@ pub mod ftdi;
 pub mod i2c;
 pub mod image;
 pub mod ite;
+pub mod nrf;
 pub mod protocol;
 pub mod session;
 pub mod spi;

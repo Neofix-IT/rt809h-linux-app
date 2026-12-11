@@ -280,7 +280,12 @@ fn run_part(cli: &Cli, d: &Driver) -> Result<()> {
     p.spi_hz = cli.mhz.clamp(1, 30) * 1_000_000;
     let eight_pin = !matches!(
         d,
-        Driver::Image(..) | Driver::Avr(..) | Driver::Ene(..) | Driver::Ite(..) | Driver::Stm32(..)
+        Driver::Image(..)
+            | Driver::Avr(..)
+            | Driver::Ene(..)
+            | Driver::Ite(..)
+            | Driver::Stm32(..)
+            | Driver::Nrf(..)
     );
     if eight_pin && !cli.no_contact_check {
         let v = match d {

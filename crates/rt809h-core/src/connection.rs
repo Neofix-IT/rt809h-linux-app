@@ -359,7 +359,7 @@ pub fn diagrams(chip: Option<&VendorChip>) -> Vec<Diagram> {
         Some(Driver::Avr(..)) => vec![Diagram::Wires(avr_isp())],
         Some(Driver::Ene(p)) => vec![Diagram::Wires(ene_edi(p))],
         Some(Driver::Ite(_)) => vec![Diagram::Wires(ite_smbus())],
-        Some(Driver::Stm32(_)) => vec![Diagram::Wires(arm_swd())],
+        Some(Driver::Stm32(_) | Driver::Nrf(_)) => vec![Diagram::Wires(arm_swd())],
         Some(Driver::Spi(_) | Driver::SpiEeprom(_) | Driver::DataFlash(_) | Driver::SpiNand(_))
             if package(c.name).is_some_and(|p| trailing_number(p) == Some(16)) =>
         {

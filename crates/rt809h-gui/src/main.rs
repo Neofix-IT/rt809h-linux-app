@@ -829,7 +829,7 @@ impl App {
                     });
                     value_row(ui, p, "Supply", "from the target board");
                 }
-                Some(Driver::Stm32(_) | Driver::Ene(_) | Driver::Ite(_)) => {
+                Some(Driver::Stm32(_) | Driver::Nrf(_) | Driver::Ene(_) | Driver::Ite(_)) => {
                     value_row(ui, p, "Supply", "from the target board");
                 }
                 Some(_) => value_row(ui, p, "Supply voltage", "set by the chip"),

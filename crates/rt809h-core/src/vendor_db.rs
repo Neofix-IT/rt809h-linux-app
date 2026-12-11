@@ -108,6 +108,8 @@ pub enum Driver {
     Ite(&'static ite::ItePart),
     /// STM32 (and compatible) microcontroller over SWD.
     Stm32(&'static crate::stm32::Stm32Part),
+    /// Nordic nRF51/nRF52 over SWD.
+    Nrf(&'static crate::nrf::NrfPart),
 }
 
 impl Driver {
@@ -125,6 +127,7 @@ impl Driver {
             Driver::Ene(p) => p.size,
             Driver::Ite(p) => p.size,
             Driver::Stm32(p) => p.flash,
+            Driver::Nrf(p) => p.flash,
         }
     }
 }
@@ -140,7 +143,9 @@ pub struct SpiNandPart {
 impl VendorChip {
     pub fn driver(&self) -> Option<Driver> {
         if self.family == Family::Mcu && self.algo == "ARM_SWD" {
-            return crate::stm32::find(self.name).map(Driver::Stm32);
+            return crate::stm32::find(self.name)
+                .map(Driver::Stm32)
+                .or_else(|| crate::nrf::find(self.name).map(Driver::Nrf));
         }
         if self.family == Family::Mcu && self.algo == "ALGO_KB9012" {
             if let Some(p) = ene::find(self.name) {
@@ -502,25 +507,40 @@ pub fn all() -> &'static [VendorChip] {
                 vcc: 0,
                 extra: "",
             }))
-            .chain(crate::stm32::PARTS.iter().map(|p| VendorChip {
-                family: Family::Mcu,
-                maker: p.maker(),
-                name: p.name,
-                size: p.flash as u64,
-                id: 0,
-                algo: "ARM_SWD",
-                t_erase: 0,
-                t_program: 0,
-                buffer: 0,
-                page: 0,
-                level: 0,
-                ctrl: 0,
-                vpp: 0,
-                vcc: 0,
-                extra: "",
-            }))
+            .chain(
+                crate::stm32::PARTS
+                    .iter()
+                    .map(|p| (p.maker(), p.name, p.flash))
+                    .chain(
+                        crate::nrf::PARTS
+                            .iter()
+                            .map(|p| ("Nordic Semiconductor", p.name, p.flash)),
+                    )
+                    .map(swd_part),
+            )
             .collect()
     })
+}
+
+/// Part list entry of a microcontroller programmed over SWD.
+fn swd_part((maker, name, flash): (&'static str, &'static str, u32)) -> VendorChip {
+    VendorChip {
+        family: Family::Mcu,
+        maker,
+        name,
+        size: flash as u64,
+        id: 0,
+        algo: "ARM_SWD",
+        t_erase: 0,
+        t_program: 0,
+        buffer: 0,
+        page: 0,
+        level: 0,
+        ctrl: 0,
+        vpp: 0,
+        vcc: 0,
+        extra: "",
+    }
 }
 
 /// Case-insensitive search on maker and part name.
@@ -601,11 +621,16 @@ mod tests {
             .filter(|l| !l.starts_with('#') && !l.is_empty())
             .count();
         assert_eq!(
-            all().len() - avr::all_parts().count() - crate::stm32::PARTS.len(),
+            all().len()
+                - avr::all_parts().count()
+                - crate::stm32::PARTS.len()
+                - crate::nrf::PARTS.len(),
             rows
         );
         let st = find("STM32F103x8").unwrap();
         assert!(matches!(st.driver(), Some(Driver::Stm32(p)) if p.flash == 65536));
+        let nrf = find("nRF52840").unwrap();
+        assert!(matches!(nrf.driver(), Some(Driver::Nrf(p)) if p.flash == 1 << 20));
         assert!(all().iter().any(|c| c.size > u32::MAX as u64));
         let c = find("W25Q128BV@WSON8").unwrap();
         assert_eq!(c.id, 0xEF4018);

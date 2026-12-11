@@ -448,6 +448,14 @@ impl Programmer {
                 }
                 Ok(msg)
             })?,
+            Driver::Nrf(p) => self.with_swd(|s| {
+                let info = crate::nrf::identify(s)?;
+                let mut msg = format!("{info}");
+                if info.family != p.family {
+                    msg.push_str(&format!("; this is not an {}", p.name));
+                }
+                Ok(msg)
+            })?,
             Driver::Spi(_) => return Err(Error::Chip("SPI NOR flash: use detect".into())),
         })
     }
@@ -465,6 +473,7 @@ impl Programmer {
             Driver::Ene(p) => self.with_ene(p, |e| e.read_flash(p, progress)),
             Driver::Ite(p) => self.with_ite(p, |d| d.read_flash(p, progress)),
             Driver::Stm32(p) => self.with_swd(|s| crate::stm32::read(s, p, progress)),
+            Driver::Nrf(p) => self.with_swd(|s| crate::nrf::read(s, p, progress)),
             Driver::Avr(p, crate::avr::Memory::Flash) => {
                 self.with_avr(p, |i| i.read_flash(p, progress))
             }
@@ -540,6 +549,14 @@ impl Programmer {
                 s.set_clock(SWD_HZ)?;
                 r
             }),
+            Driver::Nrf(p) => self.with_swd(|s| {
+                crate::nrf::erase(s, p, note)?;
+                note("Programming".into());
+                s.set_clock(SWD_PROGRAM_HZ)?;
+                let r = crate::nrf::program(s, p, data, progress);
+                s.set_clock(SWD_HZ)?;
+                r
+            }),
             Driver::Avr(p, crate::avr::Memory::Flash) => self.with_avr(p, |i| {
                 note("Erasing (flash, EEPROM unless EESAVE is set, lock bits)".into());
                 i.chip_erase()?;
@@ -589,6 +606,11 @@ impl Programmer {
             Driver::Ite(p) => self.with_ite(p, |d| d.erase(p, progress)),
             Driver::Stm32(p) => {
                 self.with_swd(|s| stm32_erase(s, p, note))?;
+                progress(1, 1);
+                Ok(())
+            }
+            Driver::Nrf(p) => {
+                self.with_swd(|s| crate::nrf::erase(s, p, note))?;
                 progress(1, 1);
                 Ok(())
             }
