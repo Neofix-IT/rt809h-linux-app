@@ -12,7 +12,9 @@
 
 use std::collections::VecDeque;
 
+pub mod spi;
 pub mod swd;
+pub use spi::SpiFlash;
 pub use swd::SwdTarget;
 
 /// A chip model: sees the pin levels the host drives and returns the level

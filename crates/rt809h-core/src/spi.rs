@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::ftdi::{BitMode, Ftdi};
+use crate::i2c::Link;
 use crate::{Error, Result};
 
 // ADBUS: bit0 SCK, bit1 MOSI, bit2 MISO, bit3 CS#
@@ -12,7 +13,7 @@ const CS_LOW: [u8; 3] = [0x80, 0x00, DIR];
 const MAX_XFER: usize = 65536;
 
 pub struct SpiBus<'a> {
-    ftdi: &'a mut Ftdi,
+    ftdi: &'a mut dyn Link,
     hz: u32,
 }
 
@@ -29,6 +30,11 @@ impl<'a> SpiBus<'a> {
     pub fn init(ftdi: &'a mut Ftdi, hz: u32) -> Result<Self> {
         ftdi.set_bitmode(0xFF, BitMode::Reset)?;
         ftdi.set_bitmode(0xFF, BitMode::Mpsse)?;
+        Self::on_link(ftdi, hz)
+    }
+
+    /// An SPI bus on a link that is already in MPSSE mode (or emulated).
+    pub fn on_link(ftdi: &'a mut dyn Link, hz: u32) -> Result<Self> {
         let mut bus = Self { ftdi, hz };
         bus.set_speed(hz)?;
         Ok(bus)
@@ -400,6 +406,34 @@ impl<'a> Flash<'a> {
         Ok(())
     }
 
+    /// Replace `addr..addr+data.len()` with `data`, keeping the rest of the
+    /// erase blocks the range touches: their other bytes are read first and
+    /// programmed back.
+    pub fn update(&mut self, addr: u32, data: &[u8], progress: Progress) -> Result<()> {
+        let end = addr
+            .checked_add(data.len() as u32)
+            .filter(|&e| e <= self.geo.size)
+            .ok_or_else(|| Error::Chip("range runs past the end of the chip".into()))?;
+        let unit: u32 = if self.geo.sector_erase_only {
+            0x10000
+        } else {
+            0x1000
+        };
+        let start = addr & !(unit - 1);
+        let stop = end.div_ceil(unit).saturating_mul(unit).min(self.geo.size);
+        let mut buf = Vec::with_capacity((stop - start) as usize);
+        let mut quiet = |_: u64, _: u64| true;
+        if start < addr {
+            buf.extend(self.read(start, addr - start, &mut quiet)?);
+        }
+        buf.extend_from_slice(data);
+        if end < stop {
+            buf.extend(self.read(end, stop - end, &mut quiet)?);
+        }
+        self.erase_range(start, stop - start, &mut quiet)?;
+        self.program(start, &buf, progress)
+    }
+
     /// Program `data` at `addr`. The area must be erased. Pages that are all
     /// 0xFF are skipped.
     pub fn program(&mut self, addr: u32, data: &[u8], progress: Progress) -> Result<()> {
@@ -474,5 +508,59 @@ impl<'a> Flash<'a> {
             self.addr4 = false;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::emu::{pattern, Mpsse, SpiFlash};
+
+    fn geometry(size: u32) -> FlashGeometry {
+        FlashGeometry {
+            size,
+            page_size: 256,
+            sector_size: 4096,
+            aai: false,
+            global_unlock: false,
+            sector_erase_only: false,
+        }
+    }
+
+    #[test]
+    fn emulated_flash() {
+        let size = 64 * 1024;
+        // BP bits set, as on many boards
+        let chip = SpiFlash::new(size, [0xEF, 0x40, 0x10]).with_status(0x1C);
+        let mut emu = Mpsse::new(Box::new(chip));
+        let mut bus = SpiBus::on_link(&mut emu, 10_000_000).unwrap();
+        assert_eq!(read_id(&mut bus).unwrap().0, [0xEF, 0x40, 0x10]);
+        let mut f = Flash::new(bus, geometry(size as u32)).unwrap();
+        let mut p = |_: u64, _: u64| true;
+        let all = f.read(0, size as u32, &mut p).unwrap();
+        assert_eq!(all, (0..size).map(pattern).collect::<Vec<_>>());
+
+        // a range update keeps the rest of the touched sectors
+        let patch: Vec<u8> = (0..300u32).map(|i| i as u8 ^ 0x5A).collect();
+        f.update(0x1F80, &patch, &mut p).unwrap();
+        let back = f.read(0, size as u32, &mut p).unwrap();
+        let mut want = all.clone();
+        want[0x1F80..0x1F80 + 300].copy_from_slice(&patch);
+        assert_eq!(back, want);
+
+        f.erase_chip(&mut p).unwrap();
+        assert!(f
+            .read(0, size as u32, &mut p)
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0xFF));
+        let data: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
+        f.program(0x100, &data, &mut p).unwrap();
+        let back = f.read(0x100, 5000, &mut p).unwrap();
+        assert_eq!(back, data);
+        f.erase_range(0x1000, 0x1000, &mut p).unwrap();
+        let back = f.read(0, 0x2100, &mut p).unwrap();
+        assert!(back[0x1000..0x2000].iter().all(|&b| b == 0xFF));
+        assert_eq!(back[0x100..0x1000], data[..0xF00]);
     }
 }
