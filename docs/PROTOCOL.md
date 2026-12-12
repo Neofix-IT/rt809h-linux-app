@@ -216,11 +216,52 @@ signature bytes on 8051 and AVR images (as many as the record ID has); PIC
 images answer a 14-bit device ID word whose comparison is not known yet,
 and the S3F9454, TP280x, CS8955 and MTV416 images get no `61`.
 
+Writing and erasing were observed with a virtual chip in the bridge
+(`RT809H_IMGEMU`), which answers `61`, `65`, `6A`, `7A` and `85` in place
+of a part. Every microcontroller and PLD image uses the same sequence, each
+operation in its own image session (`15 EA 56 52` first):
+
+| button | commands |
+|--------|----------|
+| Read | `61` `65` `6A` |
+| Write | `61` `85` `7A` `6A` (`9A` on some 8051/AVR images) |
+| Verify | `61` `6A` |
+| Erase | `61` `85` `69` |
+| Blank | `61` `69` |
+
+(PLD and the ID-less MCU images leave out `61`.) `7A` takes exactly the read
+stream, in 64 KiB USB writes, so a buffer goes back in read order. `69` is a
+blank check that streams the whole chip like `65`. The AT89S8253, ATmega,
+W78E65 and W79E632 images then send `9A` with the configuration bytes (the
+last record-0xA8 bytes of the stream) and get as many bytes back: the bytes
+written, `FF` where a byte has no fuse behind it.
+
 eMMC (`ALGO_TSD`): the vendor sends the block, then `61`, which does not
 answer with an empty socket; the reply format and where the capacity comes
 from are not known without a card.
 
 After an operation the host pulses ACBUS7 (`82 00 80`) and resets the FTDI.
+
+## SWD (ARM Cortex-M)
+
+Not a vendor feature. SWD runs on the socket's SPI routing like UPDI: SCK
+(8-pin flash pin 6) drives SWCLK, MOSI (pin 5) drives SWDIO through 1 kΩ and
+MISO (pin 2) reads SWDIO directly; CS# stays low so the socket passes MISO.
+MPSSE clocks data out on the falling edge and samples on the rising edge,
+LSB first. Each transaction is packed into 48 clocks (request 0-7,
+turnaround 8, ACK 9-11, read data 12-43 and parity 44, or write data 13-44
+and parity 45, then two idle clocks), so hundreds of them go into one USB
+transfer; with CTRL/STAT.ORUNDETECT set the target always clocks the data
+phase, which keeps that framing after a WAIT or FAULT. A CTRL/STAT read
+closes every batch with AP traffic, because a failed (posted) memory access
+shows only as STICKYERR.
+
+Flash controllers (registers from the reference manuals): STM32F0/F1/F3 at
+0x4002_2000 (16-bit programming), F2/F4/F7 at 0x4002_3C00 (32-bit, PSIZE
+x32), G0/G4/L4 at 0x4002_2000 (64-bit, KEYR at +8); nRF51/nRF52 NVMC at
+0x4001_E000 with the nRF52 CTRL-AP at access port 1 for erasing protected
+parts. Programming runs at 400 kHz so a write takes longer than the flash
+needs for the previous one.
 
 ## Part list
 

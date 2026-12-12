@@ -3,6 +3,21 @@
 ## [Unreleased]
 
 ### Added
+- STM32 over SWD (F0/F1/F3, F2/F4/F7, G0/G4/L4, plus GD32/APM32/CKS32 F103
+  clones): identify, read, mass erase, program, remove read protection;
+  four wires from the socket (tested on an emulated target only)
+- nRF51/nRF52 over SWD: read, erase, program; protected nRF52 parts are
+  recovered through their CTRL-AP (tested on an emulated target only)
+- Erase and program for microcontrollers on their logic images (AT89C/S,
+  ATmega, W78/W79, S3F9454, PIC12F508/683, PIC16F527/54/616) and GAL/ATF
+  PLDs, following the vendor's erase/program/verify sequence; fuses and lock
+  bits are sent afterwards where the vendor does (untested on hardware)
+- Intel HEX and Motorola S-record files (open and save); reads and loads
+  show 16/32-bit byte sums and CRC-32
+- AT45DB DataFlash (264/528/1056-byte and binary pages) and M45PE
+  page-erase flash (untested on hardware)
+- 25-series SPI parts without a record ID: 25AA/25LC/M95 EEPROMs and MB85
+  FRAM by name, flash parts by the ID they report
 - ITE embedded controllers (IT8386E, IT8586E, IT8587E, IT8987E, generic
   IT8xxx/IT5xxx) in circuit over their SMBus debug port (untested on hardware)
 - More ENE embedded controllers over EDI: KB9010, KB9016, KB9018, KB9022,
@@ -16,6 +31,11 @@
   addresses (untested on hardware)
 
 ### Fixed
+- Microchip 24xx1025/24xx515 I²C EEPROMs: the upper block was addressed
+  through the wrong device address bit
+- FM24V01/02/05/10 FRAMs were listed with 128/256 bytes; more 24xx names
+  (09, 22A, 211, 515, AT24MAC402/602, ...) now get their sizes
+- Microcontroller ID check compared the bytes in the wrong order
 - Part list: the last part of each vendor record group had the capacity,
   ID or algorithm of the next part; NAND parts above 4 GiB were missing
 - Parts on a shared logic image now use their own logic level and supply

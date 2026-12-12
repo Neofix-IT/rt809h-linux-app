@@ -17,6 +17,7 @@ Start **RT809H Programmer** from your application menu (or run `rt809h-gui`).
 - Shows where the chip goes in the ZIF socket and how to wire in-circuit
   parts
 - Read, write with verify, erase, blank check, and a hex preview of the data
+- Opens and saves raw binary, Intel HEX and S-record files
 
 ## Supported chips
 
@@ -30,7 +31,9 @@ Start **RT809H Programmer** from your application menu (or run `rt809h-gui`).
 | 93xx Microwire, parallel NOR/EEPROM, EPROM (read) | experimental¹ |
 | SPI NAND, 25xx/95xx SPI EEPROMs | untested |
 | Parallel NAND (TSOP48, BGA63, OneNAND), GAL/ATF PLDs (read) | untested¹ |
-| MCUs: PIC10/12/16/18, AT89/W78/W79 8051s, S3F9454, TP280x, CS8955, MTV416 (read) | untested¹ |
+| MCUs: PIC10/12/16/18, AT89/W78/W79 8051s, S3F9454, TP280x, CS8955, MTV416 (read; erase and program for AT89, ATmega, W78/W79, S3F9454 and several PIC12/16) | untested¹ |
+| STM32 F0/F1/F2/F3/F4/F7/G0/G4/L4 and GD32/APM32 F103 over SWD, nRF51/nRF52 over SWD | tested on an emulated target |
+| AT45DB DataFlash, M45PE | untested |
 | eMMC | not supported |
 
 ¹ These need the programmer logic files (`LIB/ALGO_*.DAT`) from the vendor's
@@ -38,8 +41,8 @@ Windows software: copy its `LIB` folder to `~/.local/share/rt809h/algos`. An
 existing Wine install is found automatically.
 
 Chips without an ID (EEPROMs, SPI NAND, parallel chips, MCUs) are picked
-from the chip list. The RT809H has no UPDI port, so the app generates UPDI
-on the socket. The Connection panel shows the wiring: one 1 kΩ resistor, and
+from the chip list. The RT809H has no UPDI or SWD port, so the app generates
+both on the socket's SPI contacts. The Connection panel shows the wiring: one 1 kΩ resistor, and
 the target runs from its own 3.3 V supply. Check AVR fuse values against the
 datasheet before writing them, since wrong ones can lock the part out.
 

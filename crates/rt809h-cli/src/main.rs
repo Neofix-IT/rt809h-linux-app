@@ -11,7 +11,7 @@ use rt809h_core::{DetectedChip, Error, Programmer, Result, Voltage};
 #[command(
     name = "rt809h",
     version,
-    about = "RT809H programmer for flash memories, EEPROMs and AVR microcontrollers"
+    about = "RT809H programmer for flash memories, EEPROMs and microcontrollers"
 )]
 struct Cli {
     /// Chip supply voltage (auto ramps 1.8 -> 2.5 -> 3.3 V and then uses the
