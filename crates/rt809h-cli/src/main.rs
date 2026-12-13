@@ -31,6 +31,14 @@ struct Cli {
     /// Memory of a microcontroller to work on.
     #[arg(long, value_enum, default_value_t = Mem::Flash, global = true)]
     memory: Mem,
+    /// SPI flash: start address of read, write, verify, erase and blank
+    /// (e.g. 0x10000). Writes keep the rest of the touched erase blocks.
+    #[arg(long, value_parser = parse_u32, global = true)]
+    offset: Option<u32>,
+    /// SPI flash: number of bytes from --offset (default: to the end, or
+    /// the file size when writing or verifying).
+    #[arg(long, value_parser = parse_u32, global = true)]
+    length: Option<u32>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -276,6 +284,11 @@ fn prepare(cli: &Cli) -> Result<(Programmer, DetectedChip)> {
 /// Commands for parts without an ID: I2C/SPI EEPROMs, SPI NAND and the
 /// families that run on a logic image.
 fn run_part(cli: &Cli, d: &Driver) -> Result<()> {
+    if cli.offset.is_some() || cli.length.is_some() {
+        return Err(Error::Chip(
+            "--offset and --length work on SPI NOR flash only".into(),
+        ));
+    }
     let mut p = Programmer::connect_with_log(Box::new(|m| eprintln!("{m}")))?;
     p.spi_hz = cli.mhz.clamp(1, 30) * 1_000_000;
     let eight_pin = !matches!(
@@ -444,8 +457,9 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Read { file } => {
             let (mut p, c) = prepare(&cli)?;
+            let (at, len) = range(&cli, c.geometry.size, None)?;
             let b = bar("Reading");
-            let data = p.with_flash(&c, |f| f.read(0, c.geometry.size, &mut progress(&b)))?;
+            let data = p.with_flash(&c, |f| f.read(at, len, &mut progress(&b)))?;
             b.finish();
             rt809h_core::filefmt::save(file, &data)?;
             println!(
@@ -460,8 +474,31 @@ fn run(cli: Cli) -> Result<()> {
             no_verify,
             no_erase,
         } => {
-            let data = rt809h_core::filefmt::load(file)?;
+            let mut data = rt809h_core::filefmt::load(file)?;
             let (mut p, c) = prepare(&cli)?;
+            if cli.offset.is_some() || cli.length.is_some() {
+                let (at, len) = range(&cli, c.geometry.size, Some(data.len()))?;
+                data.resize(len as usize, 0xFF);
+                p.with_flash(&c, |f| {
+                    let b = bar("Writing");
+                    f.update(at, &data, &mut progress(&b))?;
+                    b.finish();
+                    if !no_verify {
+                        let b = bar("Verifying");
+                        let back = f.read(at, len, &mut progress(&b))?;
+                        b.finish();
+                        if let Some(off) = first_difference(&data, &back) {
+                            return Err(Error::Chip(format!(
+                                "Verify failed at 0x{:X}",
+                                at as usize + off
+                            )));
+                        }
+                    }
+                    Ok(())
+                })?;
+                println!("Done");
+                return Ok(());
+            }
             if data.len() as u64 > c.geometry.size as u64 {
                 return Err(Error::Chip(format!(
                     "File is {} bytes but the chip holds {}",
@@ -497,34 +534,91 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Verify { file } => {
             let data = rt809h_core::filefmt::load(file)?;
             let (mut p, c) = prepare(&cli)?;
-            let len = (data.len() as u32).min(c.geometry.size);
+            let (at, len) = range(&cli, c.geometry.size, Some(data.len()))?;
+            let len = len.min(data.len() as u32);
             let b = bar("Verifying");
-            let back = p.with_flash(&c, |f| f.read(0, len, &mut progress(&b)))?;
+            let back = p.with_flash(&c, |f| f.read(at, len, &mut progress(&b)))?;
             b.finish();
             match first_difference(&data, &back) {
                 None => println!("Verify OK"),
-                Some(off) => return Err(Error::Chip(format!("Mismatch at 0x{off:X}"))),
+                Some(off) => {
+                    return Err(Error::Chip(format!(
+                        "Mismatch at 0x{:X}",
+                        at as usize + off
+                    )))
+                }
             }
         }
         Cmd::Erase => {
             let (mut p, c) = prepare(&cli)?;
             let b = bar("Erasing");
+            if cli.offset.is_some() || cli.length.is_some() {
+                let (at, len) = range(&cli, c.geometry.size, None)?;
+                let ff = vec![0xFF; len as usize];
+                p.with_flash(&c, |f| f.update(at, &ff, &mut progress(&b)))?;
+                b.finish();
+                println!("Erased 0x{at:X}..0x{:X}", at + len);
+                return Ok(());
+            }
             p.with_flash(&c, |f| f.erase_chip(&mut progress(&b)))?;
             b.finish();
             println!("Erased");
         }
         Cmd::Blank => {
             let (mut p, c) = prepare(&cli)?;
+            let (at, len) = range(&cli, c.geometry.size, None)?;
             let b = bar("Reading");
-            let data = p.with_flash(&c, |f| f.read(0, c.geometry.size, &mut progress(&b)))?;
+            let data = p.with_flash(&c, |f| f.read(at, len, &mut progress(&b)))?;
             b.finish();
             match data.iter().position(|&x| x != 0xFF) {
                 None => println!("Chip is blank"),
-                Some(off) => return Err(Error::Chip(format!("Not blank at 0x{off:X}"))),
+                Some(off) => {
+                    return Err(Error::Chip(format!(
+                        "Not blank at 0x{:X}",
+                        at as usize + off
+                    )))
+                }
             }
         }
     }
     Ok(())
+}
+
+/// Address range from --offset / --length within a chip of `size` bytes;
+/// `file` is the length of the data to write or compare.
+fn range(cli: &Cli, size: u32, file: Option<usize>) -> Result<(u32, u32)> {
+    let at = cli.offset.unwrap_or(0);
+    let left = size.checked_sub(at).filter(|&n| n > 0).ok_or_else(|| {
+        Error::Chip(format!(
+            "offset 0x{at:X} is past the end of the chip (0x{size:X})"
+        ))
+    })?;
+    let len = cli.length.or(file.map(|n| n as u32)).unwrap_or(left);
+    if len == 0 || len > left {
+        return Err(Error::Chip(format!(
+            "0x{len:X} bytes from 0x{at:X} do not fit the chip (0x{size:X})"
+        )));
+    }
+    Ok((at, len))
+}
+
+fn parse_u32(s: &str) -> std::result::Result<u32, String> {
+    let s = s.trim();
+    let (digits, radix) = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(h) => (h, 16),
+        None => (s, 10),
+    };
+    let (digits, mul) = match digits.strip_suffix(['k', 'K']) {
+        Some(d) if radix == 10 => (d, 1024),
+        _ => match digits.strip_suffix(['m', 'M']) {
+            Some(d) if radix == 10 => (d, 1024 * 1024),
+            _ => (digits, 1),
+        },
+    };
+    u32::from_str_radix(digits, radix)
+        .ok()
+        .and_then(|v| v.checked_mul(mul))
+        .ok_or_else(|| format!("not a number: {s}"))
 }
 
 fn main() -> ExitCode {
