@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bufops;
 mod diagram;
 mod theme;
 mod worker;
@@ -169,6 +170,19 @@ struct App {
     confirm: Option<Confirm>,
     goto: String,
     scroll_to_row: Option<usize>,
+    tools: BufferTools,
+}
+
+/// Inputs of the buffer tools row.
+#[derive(Default)]
+struct BufferTools {
+    addr: String,
+    bytes: String,
+    from: String,
+    to: String,
+    value: String,
+    find: String,
+    next: usize,
 }
 
 impl App {
@@ -218,6 +232,10 @@ impl App {
             confirm: None,
             goto: String::new(),
             scroll_to_row: None,
+            tools: BufferTools {
+                value: "FF".into(),
+                ..Default::default()
+            },
         };
         app.start("Connecting", Job::Connect);
         // preselect a part, e.g. RT809H_CHIP=ATmega328P
@@ -1151,6 +1169,7 @@ impl App {
                     return;
                 }
                 self.buffer_info(ui, p);
+                self.buffer_tools(ui);
                 ui.add_space(4.0);
                 self.hex_view(ui, p);
             });
@@ -1196,7 +1215,132 @@ impl App {
                     self.open_file();
                 }
             });
+            if let Some(size) = self.chip_size() {
+                ui.add_space(4.0);
+                if ui
+                    .button(format!("New blank buffer ({})", size_str(size)))
+                    .on_hover_text("A buffer of the chip's size filled with FF, to edit by hand")
+                    .clicked()
+                {
+                    self.buffer = Some(Buffer::new(
+                        vec![0xFF; size as usize],
+                        "Blank buffer".into(),
+                    ));
+                }
+            }
         });
+    }
+
+    /// Size of the detected or selected chip.
+    fn chip_size(&self) -> Option<u32> {
+        match &self.detected {
+            Some(c) => Some(c.geometry.size),
+            None => self.part_driver().map(|d| d.size()),
+        }
+    }
+
+    /// Replace the buffer with an edited copy.
+    fn edit_buffer(&mut self, f: impl FnOnce(&mut Vec<u8>) -> Result<String, String>) {
+        let Some(b) = &self.buffer else { return };
+        let mut data = (*b.data).clone();
+        let origin = if b.origin.ends_with("(edited)") {
+            b.origin.clone()
+        } else {
+            format!("{} (edited)", b.origin)
+        };
+        match f(&mut data) {
+            Ok(msg) => {
+                self.buffer = Some(Buffer::new(data, origin));
+                self.push_log(LogKind::Info, msg);
+            }
+            Err(e) => self.push_log(LogKind::Error, e),
+        }
+    }
+
+    fn buffer_tools(&mut self, ui: &mut Ui) {
+        let limit = self
+            .chip_size()
+            .map(|s| s as usize)
+            .unwrap_or(usize::MAX)
+            .max(self.buffer.as_ref().map_or(0, |b| b.data.len()));
+        let field = |ui: &mut Ui, s: &mut String, hint: &str, w: f32| {
+            ui.add(
+                egui::TextEdit::singleline(s)
+                    .hint_text(hint)
+                    .desired_width(w)
+                    .font(egui::TextStyle::Monospace),
+            );
+        };
+        egui::CollapsingHeader::new("Buffer tools")
+            .id_salt("buffer-tools")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Set");
+                    field(ui, &mut self.tools.bytes, "DE AD BE EF or \"text\"", 180.0);
+                    ui.label("at");
+                    field(ui, &mut self.tools.addr, "address", 90.0);
+                    if ui.button("Apply").clicked() {
+                        let parsed = bufops::parse_addr(&self.tools.addr)
+                            .and_then(|a| bufops::parse_bytes(&self.tools.bytes).map(|b| (a, b)));
+                        match parsed {
+                            Ok((a, b)) => self.edit_buffer(|d| {
+                                bufops::patch(d, a, &b, limit)?;
+                                Ok(format!("Set {} byte(s) at 0x{a:X}", b.len()))
+                            }),
+                            Err(e) => self.push_log(LogKind::Error, e),
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Fill");
+                    field(ui, &mut self.tools.from, "from", 90.0);
+                    ui.label("to");
+                    field(ui, &mut self.tools.to, "to (incl.)", 90.0);
+                    ui.label("with");
+                    field(ui, &mut self.tools.value, "FF", 32.0);
+                    if ui.button("Fill").clicked() {
+                        let parsed = (|| {
+                            let from = bufops::parse_addr(&self.tools.from)?;
+                            let to = bufops::parse_addr(&self.tools.to)?;
+                            let v = bufops::parse_bytes(&self.tools.value)?;
+                            match v.as_slice() {
+                                [b] => Ok((from, to, *b)),
+                                _ => Err("fill value: one hex byte".to_string()),
+                            }
+                        })();
+                        match parsed {
+                            Ok((from, to, v)) => self.edit_buffer(|d| {
+                                let n = bufops::fill(d, from, to, v)?;
+                                Ok(format!("Filled {n} byte(s) from 0x{from:X} with {v:02X}"))
+                            }),
+                            Err(e) => self.push_log(LogKind::Error, e),
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Find");
+                    field(ui, &mut self.tools.find, "hex bytes or \"text\"", 180.0);
+                    if ui.button("Next").clicked() {
+                        let data = self.buffer.as_ref().map(|b| b.data.clone());
+                        match (bufops::parse_bytes(&self.tools.find), data) {
+                            (Ok(n), Some(d)) => match bufops::find(&d, &n, self.tools.next) {
+                                Some(at) => {
+                                    self.tools.next = at + 1;
+                                    self.scroll_to_row = Some(at / 16);
+                                    self.goto = format!("{at:X}");
+                                    self.push_log(LogKind::Info, format!("Found at 0x{at:X}"));
+                                }
+                                None => {
+                                    self.tools.next = 0;
+                                    self.push_log(LogKind::Error, "Not found in the buffer");
+                                }
+                            },
+                            (Err(e), _) => self.push_log(LogKind::Error, e),
+                            _ => {}
+                        }
+                    }
+                });
+            });
     }
 
     fn buffer_info(&mut self, ui: &mut Ui, p: &Palette) {
