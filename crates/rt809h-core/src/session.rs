@@ -707,6 +707,31 @@ impl Programmer {
 }
 
 impl Programmer {
+    /// 7-bit addresses of the I2C devices that answer on the socket's I2C
+    /// contacts (or an in-circuit bus wired to them).
+    pub fn i2c_scan(&mut self) -> Result<Vec<u8>> {
+        let modes: Vec<u8> = match self.i2c_mode {
+            Some(m) => vec![m],
+            None => vec![0x00, 0x80, 0xC0],
+        };
+        for mode in modes {
+            self.mcu.set_rails_i2c()?;
+            self.mcu.enter_bitbang(mode)?;
+            let res = I2cBus::init(&mut self.mcu.ftdi).and_then(|mut b| b.scan());
+            let off = self.mcu.power_off_bitbang(mode);
+            let found = res?;
+            off?;
+            if !found.is_empty() {
+                self.i2c_mode = Some(mode);
+                return Ok(found);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(Vec::new())
+    }
+}
+
+impl Programmer {
     /// Open the link (`updi`: UPDI on the socket's MOSI/MISO contacts,
     /// otherwise SPI serial programming on the ISP header) and run `f`. The part is
     /// released afterwards.

@@ -121,6 +121,8 @@ enum Cmd {
         #[arg(long, value_parser = parse_byte)]
         lock: Option<u8>,
     },
+    /// List the addresses of the I2C devices that answer.
+    I2cScan,
     /// List supported chips (optionally filtered).
     Chips {
         filter: Option<String>,
@@ -425,6 +427,23 @@ fn run(cli: Cli) -> Result<()> {
                         "  (not supported yet)"
                     }
                 );
+            }
+        }
+        Cmd::I2cScan => {
+            let mut p = Programmer::connect()?;
+            let found = p.i2c_scan()?;
+            if found.is_empty() {
+                println!("No I2C device answers");
+            }
+            for a in found {
+                let hint = match a {
+                    0x50..=0x57 => "  EEPROM / SPD",
+                    0x30..=0x37 => "  SPD write protection",
+                    0x18..=0x1F => "  SPD temperature sensor",
+                    0x68 | 0x6F => "  RTC",
+                    _ => "",
+                };
+                println!("0x{a:02X} (write address 0x{:02X}){hint}", a << 1);
             }
         }
         Cmd::Info => {

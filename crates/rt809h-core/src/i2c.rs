@@ -203,6 +203,25 @@ impl<'a> I2cBus<'a> {
         Ok(self.run(c, 1)?[0] & 1 == 0)
     }
 
+    /// 7-bit addresses (0x08..=0x77) that acknowledge, probed in one USB
+    /// round trip.
+    pub fn scan(&mut self) -> Result<Vec<u8>> {
+        let addrs: Vec<u8> = (0x08..=0x77).collect();
+        let mut c = Cmd::default();
+        for &a in &addrs {
+            c.start();
+            c.byte_ack(a << 1);
+            c.stop();
+        }
+        let acks = self.run(c, addrs.len())?;
+        Ok(addrs
+            .into_iter()
+            .zip(acks)
+            .filter(|(_, ack)| ack & 1 == 0)
+            .map(|(a, _)| a)
+            .collect())
+    }
+
     /// Wait for the end of an internal write cycle (acknowledge polling).
     fn wait_ready(&mut self, dev: u8) -> Result<()> {
         for _ in 0..200 {
@@ -447,6 +466,14 @@ mod tests {
         for size in [16, 128, 256, 512, 2048, 8192, 32768, 131072] {
             roundtrip(size);
         }
+    }
+
+    #[test]
+    fn scan_finds_the_eeprom() {
+        let mut emu = crate::emu::Mpsse::new(Box::new(crate::emu::I2cEeprom::new(2048)));
+        let mut bus = I2cBus::init(&mut emu).unwrap();
+        // a 24C16 answers on all eight block addresses
+        assert_eq!(bus.scan().unwrap(), (0x50..=0x57).collect::<Vec<u8>>());
     }
 
     #[test]
