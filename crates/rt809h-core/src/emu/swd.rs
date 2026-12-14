@@ -447,7 +447,7 @@ impl Target for NrfModel {
         let in_uicr = (0x1000_1000..0x1000_1400).contains(&a);
         if a < n || in_uicr {
             // programming only clears bits, one word at a time, with WEN
-            if self.config != 1 || size != 4 || a % 4 != 0 {
+            if self.config != 1 || size != 4 || !a.is_multiple_of(4) {
                 return true;
             }
             let (mem, i) = if in_uicr {
