@@ -8,8 +8,19 @@
   four wires from the socket (tested on an emulated target only)
 - nRF51/nRF52 over SWD: read, erase, program; protected nRF52 parts are
   recovered through their CTRL-AP (tested on an emulated target only)
+- I²C memories outside the 24xx numbering: DDR3/DDR4 SPD EEPROMs with
+  temperature sensor (DDR4 pages through EE1004 set-page commands), RTC
+  EEPROMs at address 0x57 (MCP7941x, ISL12026), PCF85xx/PCA85xx, F-RAM
+  companions, Xicor supervisors, SFP/QSFP/XFP module EEPROMs and more
+  (tested on an emulated chip)
+- `rt809h i2c-scan` lists the addresses of the I²C devices that answer
+- SPI flash: `--offset`/`--length` limit read, write, verify, erase and blank
+  to a range; a ranged write keeps the rest of the touched erase blocks
+- GUI buffer tools: set bytes or text at an address, fill a range, find a
+  byte string, start from a blank buffer
 - Erase and program for microcontrollers on their logic images (AT89C/S,
-  ATmega, W78/W79, S3F9454, PIC12F508/683, PIC16F527/54/616) and GAL/ATF
+  ATmega, W78/W79, S3F9454, PIC12F508/683, PIC16F527/54/616/648A, PIC16F7x,
+  PIC16F87x/87xA/88x/8x, PIC16F19xx, PIC1xF182x) and GAL/ATF
   PLDs, following the vendor's erase/program/verify sequence; fuses and lock
   bits are sent afterwards where the vendor does (untested on hardware)
 - Intel HEX and Motorola S-record files (open and save); reads and loads

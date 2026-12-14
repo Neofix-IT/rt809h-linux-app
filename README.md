@@ -26,12 +26,12 @@ Start **RT809H Programmer** from your application menu (or run `rt809h-gui`).
 | 25-series SPI NOR flash | tested |
 | AVR over ISP (ATmega, ATtiny, AT90USB) | tested (ATmega328P) |
 | AVR over UPDI (tinyAVR 0/1/2, megaAVR 0, AVR DA/DB/DD/DU/EA/EB) | tested (ATtiny212), other families untested |
-| 24xx I²C EEPROMs | tested on an emulated chip |
+| 24xx I²C EEPROMs and F-RAM, DDR3/DDR4 SPD, RTC EEPROMs, SFP module EEPROMs | tested on an emulated chip |
 | Laptop ECs: ENE KB9010/9012/9016/9018/9022/9026/9052 (EDI), ITE IT8386/8586/8587/8987 and IT8xxx/IT5xxx (SMBus debug port) | untested, in circuit |
 | 93xx Microwire, parallel NOR/EEPROM, EPROM (read) | experimental¹ |
 | SPI NAND, 25xx/95xx SPI EEPROMs | untested |
 | Parallel NAND (TSOP48, BGA63, OneNAND), GAL/ATF PLDs (read) | untested¹ |
-| MCUs: PIC10/12/16/18, AT89/W78/W79 8051s, S3F9454, TP280x, CS8955, MTV416 (read; erase and program for AT89, ATmega, W78/W79, S3F9454 and several PIC12/16) | untested¹ |
+| MCUs: PIC10/12/16/18, AT89/W78/W79 8051s, S3F9454, TP280x, CS8955, MTV416 (read; erase and program for AT89, ATmega, W78/W79, S3F9454 and the PIC12/PIC16 families) | untested¹ |
 | STM32 F0/F1/F2/F3/F4/F7/G0/G4/L4 and GD32/APM32 F103 over SWD, nRF51/nRF52 over SWD | tested on an emulated target |
 | AT45DB DataFlash, M45PE | untested |
 | eMMC | not supported |
