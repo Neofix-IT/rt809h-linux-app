@@ -14,6 +14,16 @@ const DIR_IDLE: u8 = 0x10;
 /// 12 MHz / ((1 + 0x3B) * 2) = 100 kHz
 const DIVISOR: [u8; 3] = [0x86, 0x3B, 0x00];
 
+/// How the memory beyond the first 256 bytes is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// block bits in the device address byte (24xx)
+    Standard,
+    /// JEDEC EE1004 (DDR4 SPD): two 256-byte pages at the same device
+    /// address, chosen with the SPA0 / SPA1 commands
+    Ee1004,
+}
+
 /// Size-dependent addressing of a 24xx part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EepromGeometry {
@@ -25,6 +35,9 @@ pub struct EepromGeometry {
     pub span: u8,
     /// device address bit that takes the lowest block bit (1 = A0, 3 = A2)
     pub block_shift: u8,
+    /// device address (write) of the first block
+    pub dev: u8,
+    pub kind: Kind,
 }
 
 impl EepromGeometry {
@@ -43,7 +56,15 @@ impl EepromGeometry {
             page,
             span: if addr_bytes == 1 { 8 } else { 16 },
             block_shift: 1,
+            dev: 0xA0,
+            kind: Kind::Standard,
         }
+    }
+
+    /// Geometry of a part by its name: 24xx numbers and the memories in
+    /// [`special`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        special(name).or_else(|| size_from_name(name).map(|n| Self::for_part(name, n)))
     }
 
     /// Geometry of a named part: Microchip's 24xx1025 and 24xx515 take the
@@ -68,7 +89,12 @@ impl EepromGeometry {
     /// Device address byte (write) for a memory address: upper address bits
     /// that do not fit the word address go into the block bits.
     fn device(&self, addr: u32) -> u8 {
-        0xA0 | ((((addr >> self.span) & 7) as u8) << self.block_shift) & 0x0E
+        match self.kind {
+            Kind::Ee1004 => self.dev,
+            Kind::Standard => {
+                self.dev | ((((addr >> self.span) & 7) as u8) << self.block_shift) & 0x0E
+            }
+        }
     }
 
     fn word(&self, addr: u32) -> Vec<u8> {
@@ -238,11 +264,41 @@ impl<'a> I2cBus<'a> {
 pub struct Eeprom<'a> {
     bus: I2cBus<'a>,
     pub geo: EepromGeometry,
+    /// EE1004 page last selected
+    spd_page: Option<u8>,
 }
+
+/// EE1004 set-page commands (write addresses of SPA0 / SPA1)
+const SPA: [u8; 2] = [0x6C, 0x6E];
 
 impl<'a> Eeprom<'a> {
     pub fn new(bus: I2cBus<'a>, geo: EepromGeometry) -> Self {
-        Eeprom { bus, geo }
+        Eeprom {
+            bus,
+            geo,
+            spd_page: None,
+        }
+    }
+
+    /// Select the EE1004 page holding `addr` (no-op for other parts).
+    fn select(&mut self, addr: u32) -> Result<()> {
+        if self.geo.kind != Kind::Ee1004 {
+            return Ok(());
+        }
+        let p = ((addr >> 8) & 1) as u8;
+        if self.spd_page == Some(p) {
+            return Ok(());
+        }
+        // the data bytes are don't-care; some parts do not acknowledge them
+        let mut c = Cmd::default();
+        c.start();
+        c.byte(SPA[p as usize]);
+        c.byte(0);
+        c.byte(0);
+        c.stop();
+        self.bus.run(c, 0)?;
+        self.spd_page = Some(p);
+        Ok(())
     }
 
     /// Check that the chip answers at its base address.
@@ -259,6 +315,7 @@ impl<'a> Eeprom<'a> {
         while addr < size {
             let n = chunk.min(size - addr);
             let dev = self.geo.device(addr);
+            self.select(addr)?;
             let mut c = Cmd::default();
             c.start();
             c.byte_ack(dev);
@@ -295,6 +352,7 @@ impl<'a> Eeprom<'a> {
             let n = (page - addr % page).min(size - addr);
             let dev = self.geo.device(addr);
             self.bus.wait_ready(dev)?;
+            self.select(addr)?;
             let mut c = Cmd::default();
             c.start();
             c.byte(dev);
@@ -319,6 +377,144 @@ impl<'a> Eeprom<'a> {
         let ff = vec![0xFF; self.geo.size as usize];
         self.write(&ff, progress)
     }
+}
+
+/// I2C memories whose part numbers do not follow the 24xx scheme: SPD
+/// EEPROMs with temperature sensors, older Philips/Siemens/Toshiba parts,
+/// F-RAM companions, RTC EEPROMs and SFP transceiver modules. Sizes and
+/// device addresses follow the makers' datasheets; where the page size is
+/// not certain, writes go byte by byte (every I2C EEPROM takes those).
+/// Packages with more than eight pins are left out (their pinout differs
+/// from the 8-pin socket wiring); the in-circuit entries cover them.
+fn special(name: &str) -> Option<EepromGeometry> {
+    let mut parts = name.splitn(2, '@');
+    let base = parts.next()?.split('(').next()?.to_ascii_uppercase();
+    if let Some(pkg) = parts.next() {
+        let p = pkg.to_ascii_uppercase();
+        let pins: String = p
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        let small = p.starts_with("SOT") || pins.parse::<u32>().is_ok_and(|n| n <= 8);
+        if !small {
+            return None;
+        }
+    }
+    let any = |ps: &[&str]| ps.iter().any(|p| base.starts_with(p));
+    let std = |size: u32, page: u32| {
+        Some(EepromGeometry {
+            page,
+            ..EepromGeometry::for_size(size)
+        })
+    };
+    // DDR4 SPD with temperature sensor (EE1004 / TSE2004av)
+    if any(&["STTS2004", "TSE2004", "AT30TSE004", "MCP98244"]) {
+        return Some(EepromGeometry {
+            kind: Kind::Ee1004,
+            size: 512,
+            page: 16,
+            ..EepromGeometry::for_size(256)
+        });
+    }
+    // DDR3 SPD with temperature sensor (EE1002 / TSE2002av)
+    if any(&[
+        "SE97",
+        "STTS2002",
+        "TSE2002",
+        "MCP98242",
+        "MCP98243",
+        "AT30TSE002",
+    ]) {
+        return std(256, 16);
+    }
+    // temperature sensor with serial EEPROM
+    for (p, size) in [
+        ("AT30TSE752", 256),
+        ("AT30TSE754", 512),
+        ("AT30TSE758", 1024),
+    ] {
+        if base.starts_with(p) {
+            return std(size, 16);
+        }
+    }
+    // RTCs with an EEPROM at a fixed device address (1010111)
+    if any(&["MCP79410", "MCP79411", "MCP79412"]) {
+        return Some(EepromGeometry {
+            dev: 0xAE,
+            ..EepromGeometry::for_size(128)
+        });
+    }
+    if base.starts_with("ISL12026") {
+        return Some(EepromGeometry {
+            dev: 0xAE,
+            addr_bytes: 2,
+            span: 16,
+            page: 16,
+            ..EepromGeometry::for_size(512)
+        });
+    }
+    // transceiver modules: SFP ID (A0h) and diagnostics (A2h); QSFP/XFP
+    // lower page and page 00
+    match base.as_str() {
+        "SFP" | "SFP+" => return std(512, 8),
+        "QSFP+" | "XFP" => return std(256, 8),
+        _ => {}
+    }
+    // processor companions and other F-RAM (no write delay)
+    if any(&["FM3164", "FM3264", "MR44V064"]) {
+        return std(8192, 64);
+    }
+    if any(&["FM31256", "FM32256", "FM30C256", "CY15B256J"]) {
+        return std(32768, 64);
+    }
+    // Xicor/Intersil supervisors with EEPROM
+    for (ps, size) in [
+        (&["X4043", "X4045"], 512),
+        (&["X4163", "X4165"], 2048),
+        (&["X4323", "X4325"], 4096),
+        (&["X4643", "X4645"], 8192),
+        (&["X4283", "X4285"], 16384),
+    ] {
+        if any(ps) {
+            return std(size, 16);
+        }
+    }
+    // Rohm WLCSP EEPROMs: BRCx0nnG = nn kbit
+    if let Some(rest) = base.strip_prefix("BRC") {
+        let b = rest.as_bytes();
+        if b.len() >= 5 && b[0].is_ascii_alphabetic() && b[1] == b'0' && b[4] == b'G' {
+            if let Ok(k) = rest[2..4].parse::<u32>() {
+                if k.is_power_of_two() {
+                    return std(k * 128, 8);
+                }
+            }
+        }
+    }
+    // older parts, written byte by byte
+    for (ps, size) in [
+        (
+            &[
+                "PCA8581", "PCD8572", "HT2201", "85C72", "TC9WMB1", "SDA2516", "SDE2516",
+            ][..],
+            128,
+        ),
+        (
+            &[
+                "PCA8582", "PCD8582", "PCF8582", "PCF85102", "PCF85103", "INF8582", "PCA9500",
+                "PCA9501", "85C82", "TC9WMB2", "SDA2526", "SDE2526",
+            ][..],
+            256,
+        ),
+        (&["PCF8594", "85C92", "TC9WMB4", "SDA2546"][..], 512),
+        (&["PCF8598", "TC9WMB8", "SDA2586"][..], 1024),
+        (&["PCF85116", "INF85116"][..], 2048),
+    ] {
+        if any(ps) {
+            return std(size, 1);
+        }
+    }
+    None
 }
 
 /// Capacity in bytes from a 24xx part number ("AT24C02D" -> 256,
@@ -406,9 +602,12 @@ pub(crate) fn series_size(rest: &str) -> Option<u32> {
         "65" | "66" => Some(8192),
         "1024" | "1025" | "1026" => Some(128 * 1024),
         "2048" => Some(256 * 1024),
-        d => kbit(d).or_else(|| {
+        d => kbit(d).or_else(|| match d.len() {
             // trailing variant digit: 24C023, 25C086, 24W166
-            (d.len() == 3).then(|| kbit(&d[..2])).flatten()
+            3 => kbit(&d[..2]),
+            // two variant digits: LE24C0221, LE24CB1283, KS24A2561
+            4 => kbit(&d[..3]).or_else(|| kbit(&d[..2])),
+            _ => None,
         }),
     }
 }
@@ -474,6 +673,54 @@ mod tests {
         let mut bus = I2cBus::init(&mut emu).unwrap();
         // a 24C16 answers on all eight block addresses
         assert_eq!(bus.scan().unwrap(), (0x50..=0x57).collect::<Vec<u8>>());
+    }
+
+    fn round_trip(chip: crate::emu::I2cEeprom, geo: EepromGeometry) {
+        let mut emu = crate::emu::Mpsse::new(Box::new(chip));
+        let bus = I2cBus::init(&mut emu).unwrap();
+        let mut e = Eeprom::new(bus, geo);
+        let mut p = |_: u64, _: u64| true;
+        assert!(e.present().unwrap());
+        let before = e.read(&mut p).unwrap();
+        let want: Vec<u8> = (0..geo.size as usize).map(crate::emu::pattern).collect();
+        assert_eq!(before, want);
+        let data: Vec<u8> = (0..geo.size).map(|i| (i * 7 + 3) as u8).collect();
+        e.write(&data, &mut p).unwrap();
+        assert_eq!(e.read(&mut p).unwrap(), data);
+    }
+
+    #[test]
+    fn ddr4_spd_pages() {
+        let g = EepromGeometry::from_name("TSE2004GB2B0@TDFN8-2X3").unwrap();
+        assert_eq!((g.size, g.kind), (512, Kind::Ee1004));
+        round_trip(crate::emu::I2cEeprom::ee1004(), g);
+    }
+
+    #[test]
+    fn rtc_eeprom_at_fixed_address() {
+        let g = EepromGeometry::from_name("MCP79410@SOIC8").unwrap();
+        assert_eq!((g.size, g.dev), (128, 0xAE));
+        round_trip(crate::emu::I2cEeprom::at_address(128, 0xAE), g);
+    }
+
+    #[test]
+    fn special_names() {
+        let size = |n: &str| EepromGeometry::from_name(n).map(|g| g.size);
+        assert_eq!(size("SE97B@HWSON8"), Some(256));
+        assert_eq!(size("PCF8594C-2@SOIC8"), Some(512));
+        assert_eq!(size("PCF85116-3"), Some(2048));
+        assert_eq!(size("AT30TSE758@MSOP8"), Some(1024));
+        assert_eq!(size("FM31256(ISP)"), Some(32768));
+        assert_eq!(size("FM31256@SOIC14"), None);
+        assert_eq!(size("BRCB064GWZ-3"), Some(8192));
+        assert_eq!(size("SFP+"), Some(512));
+        assert_eq!(size("LE24CB1283@MFP8"), Some(16384));
+        assert_eq!(size("LE24C0221"), Some(256));
+        assert_eq!(size("KS24A2561"), Some(32768));
+        assert_eq!(size("HT2201@SOT25"), Some(128));
+        let isl = EepromGeometry::from_name("ISL12026@SOIC8").unwrap();
+        assert_eq!((isl.size, isl.addr_bytes, isl.dev), (512, 2, 0xAE));
+        assert_eq!(EepromGeometry::from_name("PCF8582C-2").unwrap().page, 1);
     }
 
     #[test]

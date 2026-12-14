@@ -273,6 +273,10 @@ pub struct I2cEeprom {
     /// Microchip 24xx1025/515: block bit in the A2 position, blocks of
     /// 2^n bytes
     block_a2: Option<u32>,
+    /// EE1004 (DDR4 SPD): page chosen with SPA0/SPA1
+    ee1004: Option<u8>,
+    /// the only device address answered (RTC EEPROMs at 0xAE)
+    fixed_dev: Option<u8>,
 }
 
 impl I2cEeprom {
@@ -281,6 +285,23 @@ impl I2cEeprom {
     pub fn with_a2_block(size: usize, span: u32) -> Self {
         I2cEeprom {
             block_a2: Some(span),
+            ..Self::new(size)
+        }
+    }
+
+    /// A 512-byte DDR4 SPD EEPROM (JEDEC EE1004).
+    pub fn ee1004() -> Self {
+        I2cEeprom {
+            ee1004: Some(0),
+            page: 16,
+            ..Self::new(512)
+        }
+    }
+
+    /// A part that answers only at device address `dev` (write address).
+    pub fn at_address(size: usize, dev: u8) -> Self {
+        I2cEeprom {
+            fixed_dev: Some(dev),
             ..Self::new(size)
         }
     }
@@ -310,6 +331,8 @@ impl I2cEeprom {
             reading: false,
             events: Vec::new(),
             block_a2: None,
+            ee1004: None,
+            fixed_dev: None,
         }
     }
 
@@ -320,6 +343,12 @@ impl I2cEeprom {
     }
 
     fn accepts(&self, dev: u8) -> bool {
+        if let Some(f) = self.fixed_dev {
+            return dev & 0xFE == f;
+        }
+        if self.ee1004.is_some() {
+            return dev & 0xFE == 0xA0 || dev == 0x6C || dev == 0x6E;
+        }
         if dev >> 4 != 0xA {
             return false;
         }
@@ -332,6 +361,12 @@ impl I2cEeprom {
     }
 
     fn base(&self) -> usize {
+        if let Some(p) = self.ee1004 {
+            return (p as usize) << 8;
+        }
+        if self.fixed_dev.is_some() {
+            return 0;
+        }
         if let Some(span) = self.block_a2 {
             return (((self.dev >> 3) & 1) as usize) << span;
         }
@@ -346,11 +381,21 @@ impl I2cEeprom {
                 return false;
             }
             self.dev = b;
+            if b == 0x6C || b == 0x6E {
+                self.ee1004 = Some((b >> 1) & 1);
+                self.events.push(format!("i2c: SPD page {}", (b >> 1) & 1));
+                self.reading = false;
+                return true;
+            }
             self.reading = b & 1 != 0;
             if self.reading {
                 self.events
                     .push(format!("i2c: read from {:#x}", self.ptr % self.mem.len()));
             }
+            return true;
+        }
+        if self.dev == 0x6C || self.dev == 0x6E {
+            // don't-care bytes of a set-page command
             return true;
         }
         self.rx.push(b);
@@ -375,6 +420,9 @@ impl I2cEeprom {
     }
 
     fn stop(&mut self) {
+        if self.dev == 0x6C || self.dev == 0x6E {
+            return;
+        }
         if !self.reading && self.rx.len() > self.addr_bytes {
             let n = self.rx.len() - self.addr_bytes;
             self.events

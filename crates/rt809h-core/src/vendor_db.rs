@@ -211,8 +211,9 @@ impl VendorChip {
             Family::Spi if self.algo.starts_with("SPI_95") => spi_eeprom::size_from_name(self.name)
                 .or((size32 > 0).then_some(size32))
                 .map(Driver::SpiEeprom),
-            Family::I2c if self.algo.starts_with("24_") => i2c::size_from_name(self.name)
-                .map(|n| Driver::I2c(i2c::EepromGeometry::for_part(self.name, n))),
+            Family::I2c if self.algo.starts_with("24_") => {
+                i2c::EepromGeometry::from_name(self.name).map(Driver::I2c)
+            }
             Family::Spi | Family::I2c | Family::OneWire => None,
             Family::Nand if image::nand::is_image(self.algo) => self.nand_setup(size32),
             Family::Pld if image::pld::is_image(self.algo) => self
