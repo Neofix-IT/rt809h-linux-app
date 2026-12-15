@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use indicatif::{ProgressBar, ProgressStyle};
+use rt809h_core::ifd;
 use rt809h_core::session::first_difference;
 use rt809h_core::vendor_db::{self, Driver};
 use rt809h_core::{DetectedChip, Error, Programmer, Result, Voltage};
@@ -39,6 +40,11 @@ struct Cli {
     /// the file size when writing or verifying).
     #[arg(long, value_parser = parse_u32, global = true)]
     length: Option<u32>,
+    /// SPI flash: work on one region of the Intel flash descriptor on the
+    /// chip (bios, me, gbe, fd, pd, ec, ...). A write takes a region-sized
+    /// file or a full image, from which the region is cut.
+    #[arg(long, global = true, conflicts_with_all = ["offset", "length"])]
+    region: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -123,6 +129,9 @@ enum Cmd {
     },
     /// List the addresses of the I2C devices that answer.
     I2cScan,
+    /// List the regions of the Intel flash descriptor in a file, or on the
+    /// SPI flash in the socket.
+    Regions { file: Option<PathBuf> },
     /// List supported chips (optionally filtered).
     Chips {
         filter: Option<String>,
@@ -286,9 +295,9 @@ fn prepare(cli: &Cli) -> Result<(Programmer, DetectedChip)> {
 /// Commands for parts without an ID: I2C/SPI EEPROMs, SPI NAND and the
 /// families that run on a logic image.
 fn run_part(cli: &Cli, d: &Driver) -> Result<()> {
-    if cli.offset.is_some() || cli.length.is_some() {
+    if cli.offset.is_some() || cli.length.is_some() || cli.region.is_some() {
         return Err(Error::Chip(
-            "--offset and --length work on SPI NOR flash only".into(),
+            "--offset, --length and --region work on SPI NOR flash only".into(),
         ));
     }
     let mut p = Programmer::connect_with_log(Box::new(|m| eprintln!("{m}")))?;
@@ -474,9 +483,24 @@ fn run(cli: Cli) -> Result<()> {
             );
             println!("Voltage: {}", c.voltage);
         }
+        Cmd::Regions { file } => {
+            let head = match file {
+                Some(f) => rt809h_core::filefmt::load(f)?,
+                None => {
+                    let (mut p, c) = prepare(&cli)?;
+                    descriptor_head(&mut p, &c)?
+                }
+            };
+            let regions = ifd::parse(&head).ok_or_else(|| {
+                Error::Chip("No Intel flash descriptor at the start of the image".into())
+            })?;
+            for r in regions {
+                println!("{r}");
+            }
+        }
         Cmd::Read { file } => {
             let (mut p, c) = prepare(&cli)?;
-            let (at, len) = range(&cli, c.geometry.size, None)?;
+            let (at, len) = chip_range(&cli, &mut p, &c, None)?.unwrap_or((0, c.geometry.size));
             let b = bar("Reading");
             let data = p.with_flash(&c, |f| f.read(at, len, &mut progress(&b)))?;
             b.finish();
@@ -495,8 +519,13 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let mut data = rt809h_core::filefmt::load(file)?;
             let (mut p, c) = prepare(&cli)?;
-            if cli.offset.is_some() || cli.length.is_some() {
-                let (at, len) = range(&cli, c.geometry.size, Some(data.len()))?;
+            if let Some((at, len)) = chip_range(&cli, &mut p, &c, Some(data.len()))? {
+                let len = if cli.region.is_some() {
+                    data = region_data(data, at, len, c.geometry.size)?;
+                    data.len() as u32
+                } else {
+                    len
+                };
                 data.resize(len as usize, 0xFF);
                 p.with_flash(&c, |f| {
                     let b = bar("Writing");
@@ -551,9 +580,13 @@ fn run(cli: Cli) -> Result<()> {
             println!("Done");
         }
         Cmd::Verify { file } => {
-            let data = rt809h_core::filefmt::load(file)?;
+            let mut data = rt809h_core::filefmt::load(file)?;
             let (mut p, c) = prepare(&cli)?;
-            let (at, len) = range(&cli, c.geometry.size, Some(data.len()))?;
+            let (at, len) =
+                chip_range(&cli, &mut p, &c, Some(data.len()))?.unwrap_or((0, c.geometry.size));
+            if cli.region.is_some() {
+                data = region_data(data, at, len, c.geometry.size)?;
+            }
             let len = len.min(data.len() as u32);
             let b = bar("Verifying");
             let back = p.with_flash(&c, |f| f.read(at, len, &mut progress(&b)))?;
@@ -570,22 +603,22 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Erase => {
             let (mut p, c) = prepare(&cli)?;
-            let b = bar("Erasing");
-            if cli.offset.is_some() || cli.length.is_some() {
-                let (at, len) = range(&cli, c.geometry.size, None)?;
+            if let Some((at, len)) = chip_range(&cli, &mut p, &c, None)? {
+                let b = bar("Erasing");
                 let ff = vec![0xFF; len as usize];
                 p.with_flash(&c, |f| f.update(at, &ff, &mut progress(&b)))?;
                 b.finish();
                 println!("Erased 0x{at:X}..0x{:X}", at + len);
                 return Ok(());
             }
+            let b = bar("Erasing");
             p.with_flash(&c, |f| f.erase_chip(&mut progress(&b)))?;
             b.finish();
             println!("Erased");
         }
         Cmd::Blank => {
             let (mut p, c) = prepare(&cli)?;
-            let (at, len) = range(&cli, c.geometry.size, None)?;
+            let (at, len) = chip_range(&cli, &mut p, &c, None)?.unwrap_or((0, c.geometry.size));
             let b = bar("Reading");
             let data = p.with_flash(&c, |f| f.read(at, len, &mut progress(&b)))?;
             b.finish();
@@ -601,6 +634,63 @@ fn run(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The first 4 KiB of the flash, where an Intel descriptor sits.
+fn descriptor_head(p: &mut Programmer, c: &DetectedChip) -> Result<Vec<u8>> {
+    let n = 4096.min(c.geometry.size);
+    p.with_flash(c, |f| f.read(0, n, &mut |_, _| true))
+}
+
+/// Range of --region (looked up in the descriptor on the chip) or of
+/// --offset / --length; None for the whole chip.
+fn chip_range(
+    cli: &Cli,
+    p: &mut Programmer,
+    c: &DetectedChip,
+    file: Option<usize>,
+) -> Result<Option<(u32, u32)>> {
+    if let Some(name) = &cli.region {
+        let head = descriptor_head(p, c)?;
+        let regions = ifd::parse(&head).ok_or_else(|| {
+            Error::Chip("No Intel flash descriptor at the start of the chip".into())
+        })?;
+        let r = ifd::find(&regions, name).ok_or_else(|| {
+            let have: Vec<&str> = regions.iter().map(|r| r.name()).collect();
+            Error::Chip(format!(
+                "The descriptor has no {name} region (it has {})",
+                have.join(", ")
+            ))
+        })?;
+        if r.limit >= c.geometry.size {
+            return Err(Error::Chip(format!(
+                "Region {} ends past the chip (0x{:X})",
+                r.name(),
+                c.geometry.size
+            )));
+        }
+        eprintln!("Region {r}");
+        return Ok(Some((r.base, r.len())));
+    }
+    if cli.offset.is_some() || cli.length.is_some() {
+        return range(cli, c.geometry.size, file).map(Some);
+    }
+    Ok(None)
+}
+
+/// The part of `data` for a region at `at`: a full image is cut, a smaller
+/// file is taken as the region's content (from its start).
+fn region_data(data: Vec<u8>, at: u32, len: u32, chip: u32) -> Result<Vec<u8>> {
+    if data.len() as u64 == chip as u64 {
+        return Ok(data[at as usize..(at + len) as usize].to_vec());
+    }
+    if data.len() as u64 > len as u64 {
+        return Err(Error::Chip(format!(
+            "File is {} bytes: neither the region (0x{len:X}) nor the whole chip (0x{chip:X})",
+            data.len()
+        )));
+    }
+    Ok(data)
 }
 
 /// Address range from --offset / --length within a chip of `size` bytes;
