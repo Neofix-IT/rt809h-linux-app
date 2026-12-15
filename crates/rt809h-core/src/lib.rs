@@ -9,6 +9,7 @@ pub mod ene;
 pub mod filefmt;
 pub mod ftdi;
 pub mod i2c;
+pub mod ifd;
 pub mod image;
 pub mod ite;
 pub mod nrf;
