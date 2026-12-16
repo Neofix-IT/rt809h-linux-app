@@ -452,7 +452,7 @@ impl<'a> Swd<'a> {
         self.setup(CSW_WORD, &mut q);
         let mut a = addr;
         for (i, v) in data.iter().enumerate() {
-            if i == 0 || a % TAR_WRAP == 0 {
+            if i == 0 || a.is_multiple_of(TAR_WRAP) {
                 q.push(Txn {
                     ap: true,
                     reg: ap::TAR,
@@ -489,7 +489,7 @@ impl<'a> Swd<'a> {
         self.setup(CSW_HALF, &mut q);
         let mut a = addr;
         for (i, v) in data.iter().enumerate() {
-            if i == 0 || a % TAR_WRAP == 0 {
+            if i == 0 || a.is_multiple_of(TAR_WRAP) {
                 q.push(Txn {
                     ap: true,
                     reg: ap::TAR,

@@ -25,7 +25,9 @@ pub fn parse_bytes(s: &str) -> Result<Vec<u8>, String> {
         .split([' ', ',', ';', '\t'])
         .map(|w| w.trim_start_matches("0x").trim_start_matches("0X"))
         .collect();
-    if digits.is_empty() || digits.len() % 2 != 0 || !digits.bytes().all(|b| b.is_ascii_hexdigit())
+    if digits.is_empty()
+        || !digits.len().is_multiple_of(2)
+        || !digits.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err(format!("\"{t}\" is not a list of hex bytes"));
     }

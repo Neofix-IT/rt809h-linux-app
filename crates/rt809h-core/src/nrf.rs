@@ -3,8 +3,8 @@
 //! The NVMC flash controller at 0x4001_E000 takes word writes once
 //! CONFIG.WEN is set and erases everything (code and UICR) with ERASEALL.
 //! FICR gives the page size and count, and on nRF52 the part number. A
-//! protected nRF52 (APPROTECT) closes the MEM-AP; its CTRL-AP (access port
-//! 1) still erases the chip, which lifts the protection. A protected nRF51
+//! protected nRF52 (APPROTECT) closes the MEM-AP; its CTRL-AP (access
+//! port 1) still erases the chip, which lifts the protection. A protected nRF51
 //! (UICR PALL) reads its code as zeros but still takes ERASEALL. Register
 //! addresses follow the nRF51/nRF52 product specifications.
 

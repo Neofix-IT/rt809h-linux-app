@@ -774,9 +774,8 @@ impl Stm32Model {
                 self.pending = Some((a, v));
             }
             0x1FFF_F800 if self.series == Series::F1 => {
-                if self.cr & (1 << 4) == 0 || self.opt_locked || size != 2 {
-                    self.sr |= 1 << 2;
-                } else if self.opt_rdp != 0xFF {
+                // the option byte must be erased (FF) before it is written
+                if self.cr & (1 << 4) == 0 || self.opt_locked || size != 2 || self.opt_rdp != 0xFF {
                     self.sr |= 1 << 2;
                 } else {
                     self.opt_rdp = v as u8;
@@ -889,7 +888,7 @@ impl Stm32Model {
                     return;
                 }
                 match self.pending.take() {
-                    None if a % 8 == 0 => {
+                    None if a.is_multiple_of(8) => {
                         self.pending = Some((a, v));
                         return;
                     }
