@@ -71,6 +71,10 @@ rt809h write firmware.bin                 # erase + program + verify
 rt809h --chip AT24C02 read eeprom.bin     # parts without an ID
 rt809h fuses --updi                       # identify an AVR over UPDI
 rt809h -c ATmega328P fuses --low 0xFF --high 0xDE
+rt809h --region bios write full-image.bin # only the BIOS region (Intel descriptor)
+rt809h --offset 0x10000 --length 64k read part.bin
+rt809h -c STM32F103x8 read app.bin        # SWD, four wires from the socket
+rt809h i2c-scan                           # list the I²C devices that answer
 ```
 
 `rt809h --help` lists every command and option.

@@ -14,6 +14,10 @@
   companions, Xicor supervisors, SFP/QSFP/XFP module EEPROMs and more
   (tested on an emulated chip)
 - `rt809h i2c-scan` lists the addresses of the I²C devices that answer
+- Intel flash descriptor regions: `--region bios|me|gbe|...` limits SPI
+  flash operations to one region (a write cuts it out of a full image),
+  `rt809h regions` lists them, and the GUI logs them for read or loaded
+  images
 - SPI flash: `--offset`/`--length` limit read, write, verify, erase and blank
   to a range; a ranged write keeps the rest of the touched erase blocks
 - GUI buffer tools: set bytes or text at an address, fill a range, find a
