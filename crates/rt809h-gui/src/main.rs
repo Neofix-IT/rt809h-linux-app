@@ -346,6 +346,9 @@ impl App {
                         Some(n) => format!("Read from {n}"),
                         None => "Read from chip".into(),
                     };
+                    if let Some(m) = rt809h_core::ifd::summary(&d) {
+                        self.push_log(LogKind::Info, m);
+                    }
                     self.buffer = Some(Buffer::new(d, origin));
                 }
                 Event::Finished(r) => {
@@ -389,6 +392,9 @@ impl App {
                         rt809h_core::filefmt::checksums(&d)
                     ),
                 );
+                if let Some(m) = rt809h_core::ifd::summary(&d) {
+                    self.push_log(LogKind::Info, m);
+                }
                 self.buffer = Some(Buffer::new(d, name_of(path)));
                 self.scroll_to_row = Some(0);
             }
