@@ -22,6 +22,9 @@ pub enum Kind {
     /// JEDEC EE1004 (DDR4 SPD): two 256-byte pages at the same device
     /// address, chosen with the SPA0 / SPA1 commands
     Ee1004,
+    /// Microchip EERAM: SRAM with an EEPROM shadow; a write ends with a
+    /// software STORE through the control registers
+    Eeram,
 }
 
 /// Size-dependent addressing of a 24xx part.
@@ -90,7 +93,7 @@ impl EepromGeometry {
     /// that do not fit the word address go into the block bits.
     fn device(&self, addr: u32) -> u8 {
         match self.kind {
-            Kind::Ee1004 => self.dev,
+            Kind::Ee1004 | Kind::Eeram => self.dev,
             Kind::Standard => {
                 self.dev | ((((addr >> self.span) & 7) as u8) << self.block_shift) & 0x0E
             }
@@ -270,6 +273,8 @@ pub struct Eeprom<'a> {
 
 /// EE1004 set-page commands (write addresses of SPA0 / SPA1)
 const SPA: [u8; 2] = [0x6C, 0x6E];
+/// EERAM control registers (write address)
+const EERAM_CONTROL: u8 = 0x30;
 
 impl<'a> Eeprom<'a> {
     pub fn new(bus: I2cBus<'a>, geo: EepromGeometry) -> Self {
@@ -369,7 +374,19 @@ impl<'a> Eeprom<'a> {
                 return Err(Error::Cancelled);
             }
         }
-        self.bus.wait_ready(self.geo.device(0))
+        self.bus.wait_ready(self.geo.device(0))?;
+        if self.geo.kind == Kind::Eeram {
+            // COMMAND register (0x55) of the control block: STORE
+            let mut c = Cmd::default();
+            c.start();
+            c.byte(EERAM_CONTROL);
+            c.byte(0x55);
+            c.byte(0x33);
+            c.stop();
+            self.bus.run(c, 0)?;
+            self.bus.wait_ready(EERAM_CONTROL)?;
+        }
+        Ok(())
     }
 
     /// EEPROMs have no erase command: fill with 0xFF.
@@ -436,6 +453,23 @@ fn special(name: &str) -> Option<EepromGeometry> {
     ] {
         if base.starts_with(p) {
             return std(size, 16);
+        }
+    }
+    // EERAM: SRAM behind a two-byte address, saved by a STORE command
+    for (p, size) in [
+        ("47C04", 512),
+        ("47L04", 512),
+        ("47C16", 2048),
+        ("47L16", 2048),
+    ] {
+        if base.starts_with(p) {
+            return Some(EepromGeometry {
+                kind: Kind::Eeram,
+                addr_bytes: 2,
+                span: 16,
+                page: 64,
+                ..EepromGeometry::for_size(size)
+            });
         }
     }
     // RTCs with an EEPROM at a fixed device address (1010111)
@@ -694,6 +728,21 @@ mod tests {
         let g = EepromGeometry::from_name("TSE2004GB2B0@TDFN8-2X3").unwrap();
         assert_eq!((g.size, g.kind), (512, Kind::Ee1004));
         round_trip(crate::emu::I2cEeprom::ee1004(), g);
+    }
+
+    #[test]
+    fn eeram_stores_after_writing() {
+        let g = EepromGeometry::from_name("47L16@SOIC8").unwrap();
+        assert_eq!((g.size, g.addr_bytes, g.kind), (2048, 2, Kind::Eeram));
+        let mut emu = crate::emu::Mpsse::new(Box::new(crate::emu::I2cEeprom::eeram(2048)));
+        let data: Vec<u8> = (0..2048u32).map(|i| (i * 5) as u8).collect();
+        {
+            let bus = I2cBus::init(&mut emu).unwrap();
+            let mut e = Eeprom::new(bus, g);
+            e.write(&data, &mut |_, _| true).unwrap();
+            assert_eq!(e.read(&mut |_, _| true).unwrap(), data);
+        }
+        assert!(emu.events().iter().any(|m| m == "i2c: STORE"));
     }
 
     #[test]

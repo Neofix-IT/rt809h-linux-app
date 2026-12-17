@@ -277,6 +277,8 @@ pub struct I2cEeprom {
     ee1004: Option<u8>,
     /// the only device address answered (RTC EEPROMs at 0xAE)
     fixed_dev: Option<u8>,
+    /// Microchip EERAM: control registers at 0x30, two-byte SRAM address
+    eeram: bool,
 }
 
 impl I2cEeprom {
@@ -295,6 +297,17 @@ impl I2cEeprom {
             ee1004: Some(0),
             page: 16,
             ..Self::new(512)
+        }
+    }
+
+    /// A Microchip EERAM (47x04/47x16): SRAM at 0xA0 with a two-byte
+    /// address, control registers at 0x30.
+    pub fn eeram(size: usize) -> Self {
+        I2cEeprom {
+            eeram: true,
+            addr_bytes: 2,
+            page: size,
+            ..Self::new(size)
         }
     }
 
@@ -333,6 +346,7 @@ impl I2cEeprom {
             block_a2: None,
             ee1004: None,
             fixed_dev: None,
+            eeram: false,
         }
     }
 
@@ -345,6 +359,9 @@ impl I2cEeprom {
     fn accepts(&self, dev: u8) -> bool {
         if let Some(f) = self.fixed_dev {
             return dev & 0xFE == f;
+        }
+        if self.eeram {
+            return dev & 0xFE == 0xA0 || dev & 0xFE == 0x30;
         }
         if self.ee1004.is_some() {
             return dev & 0xFE == 0xA0 || dev == 0x6C || dev == 0x6E;
@@ -364,7 +381,7 @@ impl I2cEeprom {
         if let Some(p) = self.ee1004 {
             return (p as usize) << 8;
         }
-        if self.fixed_dev.is_some() {
+        if self.fixed_dev.is_some() || self.eeram {
             return 0;
         }
         if let Some(span) = self.block_a2 {
@@ -398,6 +415,13 @@ impl I2cEeprom {
             // don't-care bytes of a set-page command
             return true;
         }
+        if self.eeram && self.dev & 0xFE == 0x30 {
+            self.rx.push(b);
+            if self.rx == [0x55, 0x33] {
+                self.events.push("i2c: STORE".into());
+            }
+            return true;
+        }
         self.rx.push(b);
         if self.rx.len() == self.addr_bytes {
             let mut a = 0usize;
@@ -420,7 +444,7 @@ impl I2cEeprom {
     }
 
     fn stop(&mut self) {
-        if self.dev == 0x6C || self.dev == 0x6E {
+        if self.dev == 0x6C || self.dev == 0x6E || (self.eeram && self.dev & 0xFE == 0x30) {
             return;
         }
         if !self.reading && self.rx.len() > self.addr_bytes {
