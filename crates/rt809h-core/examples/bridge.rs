@@ -53,11 +53,15 @@ fn resend_route(f: &mut Ftdi, frame: &[u8; 10]) -> rt809h_core::Result<()> {
 /// here instead of by the programmer, so the host software can be watched
 /// programming and erasing a part that is not there. Spec lines:
 /// `id=1e 52 ff` (first bytes of the `61` answer), `fill=ff` (blank value),
-/// `mem=/path` (initial stream contents), `idlen=256` (size of the `61` answer).
+/// `mem=/path` (initial stream contents), `idlen=256` (size of the `61` answer),
+/// `idfile=/path` (the `61` answer from a file), `answer=63:512[:/path]`
+/// (frames of command `63` are answered here too: echo plus 512 bytes, from
+/// the file or zeros; may be repeated).
 /// Program data is written to `$RT809H_IMGEMU.prog`.
 struct ImgEmu {
     spec: String,
     id: Vec<u8>,
+    answers: Vec<(u8, Vec<u8>)>,
     id_len: usize,
     fill: u8,
     mem: Vec<u8>,
@@ -81,6 +85,7 @@ impl ImgEmu {
         let mut e = ImgEmu {
             spec,
             id: vec![],
+            answers: vec![],
             id_len: 256,
             fill: 0xFF,
             mem: vec![],
@@ -99,6 +104,23 @@ impl ImgEmu {
                         .collect()
                 }
                 "idlen" => e.id_len = v.trim().parse().unwrap_or(256),
+                "idfile" => {
+                    e.id = std::fs::read(v.trim()).unwrap_or_default();
+                    e.id_len = e.id.len().max(1);
+                }
+                "answer" => {
+                    let f: Vec<&str> = v.trim().splitn(3, ':').collect();
+                    let cmd = f.first().and_then(|c| u8::from_str_radix(c, 16).ok());
+                    let n = f.get(1).and_then(|n| n.parse::<usize>().ok());
+                    if let (Some(cmd), Some(n)) = (cmd, n) {
+                        let mut d = f
+                            .get(2)
+                            .and_then(|p| std::fs::read(p).ok())
+                            .unwrap_or_default();
+                        d.resize(n, 0);
+                        e.answers.push((cmd, d));
+                    }
+                }
                 "fill" => e.fill = u8::from_str_radix(v.trim(), 16).unwrap_or(0xFF),
                 "mem" => e.mem = std::fs::read(v.trim()).unwrap_or_default(),
                 _ => {}
@@ -108,8 +130,12 @@ impl ImgEmu {
     }
 
     /// Handle a host write; returns a log line if the write was consumed.
+    fn handles(&self, cmd: u8) -> bool {
+        Self::CMDS.contains(&cmd) || self.answers.iter().any(|a| a.0 == cmd)
+    }
+
     fn write(&mut self, p: &[u8]) -> Option<String> {
-        if p.len() == 10 && p[0] == 0xAA && !Self::CMDS.contains(&p[1]) {
+        if p.len() == 10 && p[0] == 0xAA && !self.handles(p[1]) {
             // any other frame goes to the programmer
             self.mode = EmuMode::Idle;
             self.queue.clear();
@@ -137,7 +163,11 @@ impl ImgEmu {
                     self.mem.iter_mut().for_each(|b| *b = f);
                     self.queue.push_back(0xAA);
                 }
-                _ => {}
+                c => {
+                    if let Some((_, d)) = self.answers.iter().find(|a| a.0 == c) {
+                        self.queue.extend(d.iter().copied());
+                    }
+                }
             }
             return Some(format!("EMU frame {:02x}", p[1]));
         }
@@ -312,7 +342,8 @@ fn serve(mut s: TcpStream) -> std::io::Result<()> {
                             && (imgemu.as_ref().is_some_and(|e| e.mode != EmuMode::Idle)
                                 || (p.len() == 10
                                     && p[0] == 0xAA
-                                    && ImgEmu::CMDS.contains(&p[1]))) =>
+                                    && (ImgEmu::CMDS.contains(&p[1])
+                                        || imgemu.as_ref().is_some_and(|e| e.handles(p[1]))))) =>
                         {
                             if imgemu.is_none() || (p.len() == 10 && p[0] == 0xAA && p[1] == 0x61) {
                                 imgemu = ImgEmu::load();
