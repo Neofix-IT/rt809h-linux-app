@@ -13,6 +13,8 @@
   EEPROMs at address 0x57 (MCP7941x, ISL12026), PCF85xx/PCA85xx, F-RAM
   companions, Xicor supervisors, SFP/QSFP/XFP module EEPROMs and more
   (tested on an emulated chip)
+- Microchip EERAM (47C04/47L04/47C16/47L16): writes end with a STORE
+  command so the data survives power-off
 - `rt809h i2c-scan` lists the addresses of the I²C devices that answer
 - Intel flash descriptor regions: `--region bios|me|gbe|...` limits SPI
   flash operations to one region (a write cuts it out of a full image),
@@ -46,6 +48,8 @@
   addresses (untested on hardware)
 
 ### Fixed
+- Parallel NOR flash is erased before it is programmed, as the vendor
+  software does (parallel EEPROMs and W29EE parts are written directly)
 - Microchip 24xx1025/24xx515 I²C EEPROMs: the upper block was addressed
   through the wrong device address bit
 - FM24V01/02/05/10 FRAMs were listed with 128/256 bytes; more 24xx names
