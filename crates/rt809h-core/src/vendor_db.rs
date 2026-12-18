@@ -1057,7 +1057,7 @@ mod tests {
         assert_eq!(s.id.unwrap().bytes(), [0xFF, 0x52, 0x1E]);
         assert!(image::writable(c.algo));
         assert!(image::writable("ALGO_PIC18F4XXX"));
-        assert!(!image::writable("ALGO_MTV416"));
+        assert!(image::writable("ALGO_MTV416"));
         // PIC18: the stream lands at the hex-file addresses
         let c = find("PIC18F4520@DIP40").unwrap();
         let Some(Driver::Image(_, s)) = c.driver() else {

@@ -485,10 +485,13 @@ pub mod nand {
     }
 }
 
-/// Microcontrollers on their own logic images (8051, AVR, ...): read and
-/// verify of flash, data EEPROM and configuration bytes in one stream.
+/// Microcontrollers on their own logic images (8051, AVR, ...): read,
+/// verify, erase and program flash, data EEPROM and configuration bytes in
+/// one stream.
 pub mod mcu {
-    /// Images whose parameter block was checked against the vendor software.
+    /// Images whose parameter block and erase / program sequence (ID check
+    /// `61`, erase `85`, program `7A` with the read stream, verify `6A`) were
+    /// checked against the vendor software.
     pub const IMAGES: &[&str] = &[
         "ALGO_AT89C2051",
         "ALGO_AT89C52",
@@ -527,38 +530,6 @@ pub mod mcu {
         IMAGES.contains(&image)
     }
 
-    /// Images whose erase and program flows were captured from the vendor
-    /// software: ID check `61`, erase `85`, program `7A` with the read
-    /// stream, verify `6A`.
-    pub const WRITABLE: &[&str] = &[
-        "ALGO_AT89C2051",
-        "ALGO_AT89C52",
-        "ALGO_AT89C55WD",
-        "ALGO_AT89S8253",
-        "ALGO_ATMEL_ATMEGA",
-        "ALGO_PIC12F508",
-        "ALGO_PIC12F683",
-        "ALGO_PIC16F19XX",
-        "ALGO_PIC16F527",
-        "ALGO_PIC16F54",
-        "ALGO_PIC16F616",
-        "ALGO_PIC16F648A",
-        "ALGO_PIC16F7X",
-        "ALGO_PIC16F87X",
-        "ALGO_PIC16F87XA",
-        "ALGO_PIC16F88X",
-        "ALGO_PIC16F8X",
-        "ALGO_PIC18F4XXX",
-        "ALGO_PIC18FXXK80",
-        "ALGO_PIC1XF182X",
-        "ALGO_S3F9454",
-        "ALGO_TP280X",
-        "ALGO_W78E65",
-        "ALGO_W78E65_40",
-        "ALGO_W79E632",
-        "ALGO_W79E632_40",
-    ];
-
     /// Images that program the configuration / lock bytes (the end of the
     /// stream) once more with `9A` after the verify pass.
     pub const CONFIG_AFTER_WRITE: &[&str] = &[
@@ -572,8 +543,10 @@ pub mod mcu {
 
     pub const CMD_CONFIG: u8 = 0x9A;
 
+    /// Every image's erase and program sequence was captured from the
+    /// vendor software.
     pub fn writable(image: &str) -> bool {
-        WRITABLE.contains(&image)
+        is_image(image)
     }
 
     pub fn config_after_write(image: &str) -> bool {
@@ -810,11 +783,6 @@ pub fn read_only_reason(image: &str, erase: bool) -> Option<&'static str> {
         Some(
             "Erasing and programming parallel NAND is not supported yet; reading and \
              verifying work",
-        )
-    } else if mcu::is_image(image) && !mcu::writable(image) {
-        Some(
-            "Erasing and programming this microcontroller is not supported yet; reading \
-             and verifying work",
         )
     } else {
         None
