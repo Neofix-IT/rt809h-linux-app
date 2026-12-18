@@ -1046,7 +1046,7 @@ impl Programmer {
         progress: crate::spi::Progress,
         note: &mut dyn FnMut(String),
     ) -> Result<()> {
-        use crate::image::{mcu, pld};
+        use crate::image::{mcu, nor, pld};
         if stream.len() != setup.size as usize {
             return Err(Error::Chip(format!(
                 "image is {} bytes, chip holds {}",
@@ -1054,7 +1054,7 @@ impl Programmer {
                 setup.size
             )));
         }
-        let erase = mcu::is_image(image) || pld::is_image(image);
+        let erase = mcu::is_image(image) || pld::is_image(image) || nor::is_flash(image);
         let config = mcu::config_after_write(image).then(|| {
             let n = (setup.config as usize).min(stream.len());
             &stream[stream.len() - n..]

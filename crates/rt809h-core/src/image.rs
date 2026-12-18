@@ -442,6 +442,30 @@ pub mod nor {
     /// Command that erases the whole chip; the MCU answers with a status.
     pub const CMD_ERASE: u8 = 0x85;
 
+    /// Flash images, whose parts must be erased before programming
+    /// (parallel EEPROMs and the self-erasing W29EE page writes are not).
+    pub fn is_flash(image: &str) -> bool {
+        [
+            "ALGO_NOR_",
+            "ALGO_S29",
+            "ALGO_TE28F",
+            "ALGO_JS28F",
+            "ALGO_AB28F",
+            "ALGO_LH28F",
+            "ALGO_N28F",
+            "ALGO_M28W",
+            "ALGO_29LV",
+            "ALGO_PL127J",
+            "ALGO_AT49F",
+            "ALGO_MX29L",
+            "ALGO_MBM29F",
+            "ALGO_AM29BL",
+            "ALGO_FWH_",
+        ]
+        .iter()
+        .any(|p| image.starts_with(p))
+    }
+
     pub fn setup(size: u32, t_erase: u32, t_program: u32) -> Setup {
         Setup::new(
             super::profile("ALGO_NOR_8_1").unwrap(),
@@ -524,8 +548,11 @@ pub mod mcu {
         "ALGO_PIC16F87XA",
         "ALGO_PIC16F88X",
         "ALGO_PIC16F8X",
+        "ALGO_PIC18F4XXX",
+        "ALGO_PIC18FXXK80",
         "ALGO_PIC1XF182X",
         "ALGO_S3F9454",
+        "ALGO_TP280X",
         "ALGO_W78E65",
         "ALGO_W78E65_40",
         "ALGO_W79E632",

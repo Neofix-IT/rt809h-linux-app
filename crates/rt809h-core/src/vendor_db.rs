@@ -614,6 +614,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parallel_nor_images_are_erased_before_programming() {
+        for c in all().iter().filter(|c| c.family == Family::ParallelNor) {
+            assert!(
+                image::nor::is_flash(c.algo) || c.algo == "ALGO_W29EE512P",
+                "{} on {}",
+                c.name,
+                c.algo
+            );
+        }
+        assert!(!image::nor::is_flash("ALGO_EEPROM_1"));
+    }
+
+    #[test]
     fn loads_and_classifies() {
         assert!(all().len() > 20000);
         // every row of the list loads, including parts above 4 GiB
@@ -1043,7 +1056,8 @@ mod tests {
         };
         assert_eq!(s.id.unwrap().bytes(), [0xFF, 0x52, 0x1E]);
         assert!(image::writable(c.algo));
-        assert!(!image::writable("ALGO_PIC18F4XXX"));
+        assert!(image::writable("ALGO_PIC18F4XXX"));
+        assert!(!image::writable("ALGO_MTV416"));
         // PIC18: the stream lands at the hex-file addresses
         let c = find("PIC18F4520@DIP40").unwrap();
         let Some(Driver::Image(_, s)) = c.driver() else {
