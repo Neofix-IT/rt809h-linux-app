@@ -310,6 +310,7 @@ fn run_part(cli: &Cli, d: &Driver) -> Result<()> {
             | Driver::Ite(..)
             | Driver::Stm32(..)
             | Driver::Nrf(..)
+            | Driver::At89(..)
     );
     if eight_pin && !cli.no_contact_check {
         let v = match d {
