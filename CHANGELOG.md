@@ -24,9 +24,11 @@
   to a range; a ranged write keeps the rest of the touched erase blocks
 - GUI buffer tools: set bytes or text at an address, fill a range, find a
   byte string, start from a blank buffer
-- Erase and program for microcontrollers on their logic images (AT89C/S,
-  ATmega, W78/W79, S3F9454, PIC12F508/683, PIC16F527/54/616/648A, PIC16F7x,
-  PIC16F87x/87xA/88x/8x, PIC16F19xx, PIC1xF182x) and GAL/ATF
+- AT89S51/S52/LS51/LS52 in circuit over their serial programming lines:
+  read, erase, program (tested on an emulated part)
+- Erase and program for microcontrollers on all their logic images (AT89C/S,
+  ATmega, W78/W79, S3F9454, TP280x, CS8955, MTV416, PIC12/PIC16/PIC18) and
+  GAL/ATF
   PLDs, following the vendor's erase/program/verify sequence; fuses and lock
   bits are sent afterwards where the vendor does (untested on hardware)
 - Intel HEX and Motorola S-record files (open and save); reads and loads
