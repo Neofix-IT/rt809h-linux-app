@@ -456,6 +456,12 @@ impl Programmer {
                 }
                 Ok(msg)
             })?,
+            Driver::At89(p) => self.with_at89(p, |_| {
+                Ok(format!(
+                    "{} answers on the ISP lines",
+                    p.name.trim_end_matches("(ISP)")
+                ))
+            })?,
             Driver::Spi(_) => return Err(Error::Chip("SPI NOR flash: use detect".into())),
         })
     }
@@ -474,6 +480,7 @@ impl Programmer {
             Driver::Ite(p) => self.with_ite(p, |d| d.read_flash(p, progress)),
             Driver::Stm32(p) => self.with_swd(|s| crate::stm32::read(s, p, progress)),
             Driver::Nrf(p) => self.with_swd(|s| crate::nrf::read(s, p, progress)),
+            Driver::At89(p) => self.with_at89(p, |i| i.read(p.flash, progress)),
             Driver::Avr(p, crate::avr::Memory::Flash) => {
                 self.with_avr(p, |i| i.read_flash(p, progress))
             }
@@ -557,6 +564,12 @@ impl Programmer {
                 s.set_clock(SWD_HZ)?;
                 r
             }),
+            Driver::At89(p) => self.with_at89(p, |i| {
+                note("Erasing (flash and lock bits)".into());
+                i.erase()?;
+                note("Programming".into());
+                i.program(data, progress)
+            }),
             Driver::Avr(p, crate::avr::Memory::Flash) => self.with_avr(p, |i| {
                 note("Erasing (flash, EEPROM unless EESAVE is set, lock bits)".into());
                 i.chip_erase()?;
@@ -611,6 +624,11 @@ impl Programmer {
             }
             Driver::Nrf(p) => {
                 self.with_swd(|s| crate::nrf::erase(s, p, note))?;
+                progress(1, 1);
+                Ok(())
+            }
+            Driver::At89(p) => {
+                self.with_at89(p, |i| i.erase())?;
                 progress(1, 1);
                 Ok(())
             }
@@ -768,6 +786,26 @@ impl Programmer {
         } else {
             self.mcu.leave_isp()
         };
+        let v = res?;
+        off?;
+        Ok(v)
+    }
+
+    /// Enable serial programming on an AT89S51/S52 on the ISP lines (its
+    /// signature must match) and run `f`.
+    pub fn with_at89<T>(
+        &mut self,
+        part: &crate::at89::At89Part,
+        f: impl FnOnce(&mut crate::at89::At89Isp) -> Result<T>,
+    ) -> Result<T> {
+        self.mcu.enter_isp()?;
+        let res = (|| {
+            let mut isp = crate::at89::At89Isp::enter(&mut self.mcu.ftdi)?;
+            let r = isp.check(part).and_then(|_| f(&mut isp));
+            let _ = isp.release();
+            r
+        })();
+        let off = self.mcu.leave_isp();
         let v = res?;
         off?;
         Ok(v)

@@ -12,8 +12,10 @@
 
 use std::collections::VecDeque;
 
+pub mod at89;
 pub mod spi;
 pub mod swd;
+pub use at89::At89Target;
 pub use spi::SpiFlash;
 pub use swd::SwdTarget;
 

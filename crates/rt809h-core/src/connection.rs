@@ -265,6 +265,25 @@ pub fn avr_isp() -> Wiring {
     }
 }
 
+/// AT89S51/S52 serial programming lines (DIP40 pin numbers).
+pub fn at89_isp() -> Wiring {
+    Wiring {
+        target: "8051 board",
+        wires: vec![
+            (Pad::left(21), "RST (pin 9)"),
+            (Pad::left(22), "MISO / P1.6 (pin 7)"),
+            (Pad::left(24), "GND"),
+            (Pad::right(24), "MOSI / P1.5 (pin 6)"),
+            (Pad::right(23), "SCK / P1.7 (pin 8)"),
+        ],
+        notes: vec![
+            SHORT,
+            "Power the board from its own supply and keep its crystal running; the \
+             programmer holds RST high while programming.",
+        ],
+    }
+}
+
 /// Package suffix of a part name (`W25Q64@SOP8` → `SOP8`).
 fn package(name: &str) -> Option<&str> {
     let p = name.rsplit_once('@')?.1;
@@ -357,6 +376,7 @@ pub fn diagrams(chip: Option<&VendorChip>) -> Vec<Diagram> {
             vec![Diagram::Wires(avr_updi())]
         }
         Some(Driver::Avr(..)) => vec![Diagram::Wires(avr_isp())],
+        Some(Driver::At89(_)) => vec![Diagram::Wires(at89_isp())],
         Some(Driver::Ene(p)) => vec![Diagram::Wires(ene_edi(p))],
         Some(Driver::Ite(_)) => vec![Diagram::Wires(ite_smbus())],
         Some(Driver::Stm32(_) | Driver::Nrf(_)) => vec![Diagram::Wires(arm_swd())],

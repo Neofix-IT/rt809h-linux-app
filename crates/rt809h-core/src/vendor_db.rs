@@ -110,6 +110,8 @@ pub enum Driver {
     Stm32(&'static crate::stm32::Stm32Part),
     /// Nordic nRF51/nRF52 over SWD.
     Nrf(&'static crate::nrf::NrfPart),
+    /// AT89S51/S52 in circuit over their serial programming interface.
+    At89(&'static crate::at89::At89Part),
 }
 
 impl Driver {
@@ -128,6 +130,7 @@ impl Driver {
             Driver::Ite(p) => p.size,
             Driver::Stm32(p) => p.flash,
             Driver::Nrf(p) => p.flash,
+            Driver::At89(p) => p.flash,
         }
     }
 }
@@ -146,6 +149,9 @@ impl VendorChip {
             return crate::stm32::find(self.name)
                 .map(Driver::Stm32)
                 .or_else(|| crate::nrf::find(self.name).map(Driver::Nrf));
+        }
+        if self.family == Family::Mcu && self.algo == "AT89_ISP" {
+            return crate::at89::find(self.name).map(Driver::At89);
         }
         if self.family == Family::Mcu && self.algo == "ALGO_KB9012" {
             if let Some(p) = ene::find(self.name) {
@@ -519,6 +525,12 @@ pub fn all() -> &'static [VendorChip] {
                     )
                     .map(swd_part),
             )
+            .chain(crate::at89::PARTS.iter().map(|p| VendorChip {
+                algo: "AT89_ISP",
+                id: u32::from_be_bytes([0, p.signature[0], p.signature[1], p.signature[2]]),
+                buffer: 256,
+                ..swd_part(("Atmel", p.name, p.flash))
+            }))
             .collect()
     })
 }
@@ -638,9 +650,12 @@ mod tests {
             all().len()
                 - avr::all_parts().count()
                 - crate::stm32::PARTS.len()
-                - crate::nrf::PARTS.len(),
+                - crate::nrf::PARTS.len()
+                - crate::at89::PARTS.len(),
             rows
         );
+        let at89 = find("AT89S52(ISP)").unwrap();
+        assert!(matches!(at89.driver(), Some(Driver::At89(p)) if p.flash == 8192));
         let st = find("STM32F103x8").unwrap();
         assert!(matches!(st.driver(), Some(Driver::Stm32(p)) if p.flash == 65536));
         let nrf = find("nRF52840").unwrap();
