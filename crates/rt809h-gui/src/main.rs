@@ -290,7 +290,8 @@ impl App {
             chip: self.chip,
             contact_check: self.contact_check,
             spi_mhz: self.spi_mhz,
-            eeprom: self.avr_eeprom,
+            eeprom: self.avr_eeprom
+                && matches!(self.chip.and_then(|c| c.driver()), Some(Driver::Avr(p, _)) if p.eeprom > 0),
         }
     }
 
@@ -843,14 +844,16 @@ impl App {
                 Some(Driver::Spi(c)) => {
                     value_row(ui, p, "Supply voltage", c.voltage.label());
                 }
-                Some(Driver::Avr(..)) => {
-                    ui.horizontal(|ui| {
-                        ui.label("Memory");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.selectable_value(&mut self.avr_eeprom, true, "EEPROM");
-                            ui.selectable_value(&mut self.avr_eeprom, false, "Flash");
+                Some(Driver::Avr(part, _)) => {
+                    if part.eeprom > 0 {
+                        ui.horizontal(|ui| {
+                            ui.label("Memory");
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.selectable_value(&mut self.avr_eeprom, true, "EEPROM");
+                                ui.selectable_value(&mut self.avr_eeprom, false, "Flash");
+                            });
                         });
-                    });
+                    }
                     value_row(ui, p, "Supply", "from the target board");
                 }
                 Some(
@@ -967,6 +970,9 @@ impl App {
                     }
                     rt809h_core::avr::Bus::Updi(_) => {
                         "Values that turn the UPDI pin into a GPIO are refused. Check the datasheet."
+                    }
+                    rt809h_core::avr::Bus::Tpi => {
+                        "Bit 0 (RSTDISBL) must stay 1: a cleared bit locks the part out of TPI."
                     }
                 })
                 .size(12.0)

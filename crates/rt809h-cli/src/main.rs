@@ -195,6 +195,26 @@ fn run_fuses(cli: &Cli) -> Result<()> {
             ))
         }
     };
+    if part.bus == rt809h_core::avr::Bus::Tpi {
+        if isp_args {
+            return Err(Error::Chip(format!(
+                "{} has one configuration byte; use --set 0=0xVV",
+                part.name
+            )));
+        }
+        let f = if set.is_empty() {
+            p.avr_read_fuses(part)?
+        } else {
+            p.avr_write_fuses(part, set)?
+        };
+        let bytes: Vec<String> = f
+            .fuses
+            .iter()
+            .map(|(_, name, v)| format!("{name} 0x{v:02X}"))
+            .collect();
+        println!("{}: {}, lock {}", part.name, bytes.join(", "), f.lock);
+        return Ok(());
+    }
     if let rt809h_core::avr::Bus::Updi(_) = part.bus {
         if isp_args {
             return Err(Error::Chip(format!(
