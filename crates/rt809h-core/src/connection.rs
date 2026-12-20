@@ -284,6 +284,26 @@ pub fn at89_isp() -> Wiring {
     }
 }
 
+/// ATtiny4/5/9/10/102/104 over TPI: the ISP pads, with the data line on
+/// MISO and through a resistor on MOSI.
+pub fn avr_tpi() -> Wiring {
+    Wiring {
+        target: "ATtiny board",
+        wires: vec![
+            (Pad::left(21), "RESET"),
+            (Pad::left(22), "TPIDATA"),
+            (Pad::left(24), "GND"),
+            (Pad::right(24), "TPIDATA through 1 kΩ"),
+            (Pad::right(23), "TPICLK"),
+        ],
+        notes: vec![
+            SHORT,
+            "Power the board from its own supply; ATtiny4/5/9/10 only program their flash \
+             at 4.5 V to 5.5 V.",
+        ],
+    }
+}
+
 /// Package suffix of a part name (`W25Q64@SOP8` → `SOP8`).
 fn package(name: &str) -> Option<&str> {
     let p = name.rsplit_once('@')?.1;
@@ -374,6 +394,9 @@ pub fn diagrams(chip: Option<&VendorChip>) -> Vec<Diagram> {
     match c.driver() {
         Some(Driver::Avr(p, _)) if matches!(p.bus, crate::avr::Bus::Updi(_)) => {
             vec![Diagram::Wires(avr_updi())]
+        }
+        Some(Driver::Avr(p, _)) if p.bus == crate::avr::Bus::Tpi => {
+            vec![Diagram::Wires(avr_tpi())]
         }
         Some(Driver::Avr(..)) => vec![Diagram::Wires(avr_isp())],
         Some(Driver::At89(_)) => vec![Diagram::Wires(at89_isp())],

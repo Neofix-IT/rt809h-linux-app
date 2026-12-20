@@ -15,9 +15,11 @@ use std::collections::VecDeque;
 pub mod at89;
 pub mod spi;
 pub mod swd;
+pub mod tpi;
 pub use at89::At89Target;
 pub use spi::SpiFlash;
 pub use swd::SwdTarget;
+pub use tpi::TpiTarget;
 
 /// A chip model: sees the pin levels the host drives and returns the level
 /// it puts on the data-in line (ADBUS2).

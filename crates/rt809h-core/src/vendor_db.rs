@@ -503,6 +503,7 @@ pub fn all() -> &'static [VendorChip] {
                 algo: match p.bus {
                     avr::Bus::Isp => "AVR_ISP",
                     avr::Bus::Updi(_) => "AVR_UPDI",
+                    avr::Bus::Tpi => "AVR_TPI",
                 },
                 t_erase: 0,
                 t_program: 0,
@@ -678,6 +679,8 @@ mod tests {
         );
         let a = find("ATmega328P").unwrap();
         assert!(matches!(a.driver(), Some(Driver::Avr(p, _)) if p.flash == 32768));
+        let t = find("ATtiny10").unwrap();
+        assert!(matches!(t.driver(), Some(Driver::Avr(p, _)) if p.bus == avr::Bus::Tpi));
         // EN29GL064B: page and buffer fields of the record reach the block
         // exactly as the vendor software sent them
         let gl = find("EN29GL064B@TSOP48").unwrap();

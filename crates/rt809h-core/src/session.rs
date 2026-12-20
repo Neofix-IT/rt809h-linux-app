@@ -421,6 +421,7 @@ impl Programmer {
             Driver::Avr(p, _) if matches!(p.bus, crate::avr::Bus::Updi(_)) => {
                 self.updi_identify()?
             }
+            Driver::Avr(p, _) if p.bus == crate::avr::Bus::Tpi => self.tpi_identify()?,
             Driver::Avr(..) => self.avr_identify()?,
             Driver::Ene(p) => {
                 let (hw, id) = self.with_ene(p, |e| Ok((e.hw, e.edi_id)))?;
@@ -755,10 +756,11 @@ impl Programmer {
     /// released afterwards.
     pub fn with_link<T>(
         &mut self,
-        updi: bool,
+        wire: crate::avr::Wire,
         f: impl FnOnce(&mut crate::avr::Link) -> Result<T>,
     ) -> Result<T> {
-        use crate::avr::Link;
+        use crate::avr::{Link, Wire};
+        let updi = wire == Wire::Updi;
         if updi {
             // UPDI runs on MOSI/MISO in the socket's SPI routing, 3.3 V on 28
             self.power_spi(Voltage::V3_3)?;
@@ -772,10 +774,10 @@ impl Programmer {
             self.mcu.enter_isp()?;
         }
         let res = (|| {
-            let mut link = if updi {
-                Link::Updi(crate::updi::Updi::enter(&mut self.mcu.ftdi)?)
-            } else {
-                Link::Isp(crate::avr::Isp::enter(&mut self.mcu.ftdi)?)
+            let mut link = match wire {
+                Wire::Updi => Link::Updi(crate::updi::Updi::enter(&mut self.mcu.ftdi)?),
+                Wire::Isp => Link::Isp(crate::avr::Isp::enter(&mut self.mcu.ftdi)?),
+                Wire::Tpi => Link::Tpi(crate::tpi::Tpi::enter(&mut self.mcu.ftdi)?),
             };
             let r = f(&mut link);
             let _ = link.release();
@@ -818,8 +820,7 @@ impl Programmer {
         part: &crate::avr::AvrPart,
         f: impl FnOnce(&mut crate::avr::Link) -> Result<T>,
     ) -> Result<T> {
-        let updi = matches!(part.bus, crate::avr::Bus::Updi(_));
-        self.with_link(updi, |l| {
+        self.with_link(part.bus.wire(), |l| {
             l.check(part)?;
             f(l)
         })
@@ -845,7 +846,7 @@ impl Programmer {
     /// Identify the AVR on the ISP header: signature, matching part names,
     /// fuses and the ISP clock that works.
     pub fn avr_identify(&mut self) -> Result<String> {
-        self.with_link(false, |l| {
+        self.with_link(crate::avr::Wire::Isp, |l| {
             let isp = l.isp()?;
             let sig = isp.signature()?;
             let names = crate::avr::by_signature(sig);
@@ -866,9 +867,28 @@ impl Programmer {
         })
     }
 
+    /// Identify the ATtiny on TPI: signature, configuration and lock byte.
+    pub fn tpi_identify(&mut self) -> Result<String> {
+        self.with_link(crate::avr::Wire::Tpi, |l| {
+            let crate::avr::Link::Tpi(t) = l else {
+                unreachable!()
+            };
+            let sig = t.signature()?;
+            let config = t.config()?;
+            let lock = t.lock()?;
+            Ok(format!(
+                "TPI: signature {:02X} {:02X} {:02X} ({}), config 0x{config:02X}, lock 0x{lock:02X}",
+                sig[0],
+                sig[1],
+                sig[2],
+                names_or_unknown(&crate::avr::by_signature(sig))
+            ))
+        })
+    }
+
     /// Identify the AVR on UPDI: family, signature, fuses and lock bits.
     pub fn updi_identify(&mut self) -> Result<String> {
-        self.with_link(true, |l| {
+        self.with_link(crate::avr::Wire::Updi, |l| {
             let u = l.updi()?;
             let head = format!("UPDI: {} (NVM P:{})", u.family_name(), u.nvm_version());
             if u.locked() {

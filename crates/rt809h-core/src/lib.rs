@@ -21,6 +21,7 @@ pub mod spi_eeprom;
 pub mod spi_nand;
 pub mod stm32;
 pub mod swd;
+pub mod tpi;
 pub mod updi;
 pub mod vendor_db;
 

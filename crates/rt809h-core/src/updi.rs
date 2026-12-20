@@ -182,7 +182,7 @@ impl UpdiFamily {
 fn family(part: &AvrPart) -> Result<UpdiFamily> {
     match part.bus {
         Bus::Updi(f) => Ok(f),
-        Bus::Isp => Err(Error::Chip(format!("{} is not a UPDI part", part.name))),
+        _ => Err(Error::Chip(format!("{} is not a UPDI part", part.name))),
     }
 }
 

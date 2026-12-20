@@ -36,6 +36,26 @@ pub enum Bus {
     Isp,
     /// one-wire UPDI
     Updi(UpdiFamily),
+    /// Tiny Programming Interface (ATtiny4/5/9/10/102/104)
+    Tpi,
+}
+
+/// The wires a link runs on, without the UPDI family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wire {
+    Isp,
+    Updi,
+    Tpi,
+}
+
+impl Bus {
+    pub fn wire(&self) -> Wire {
+        match self {
+            Bus::Isp => Wire::Isp,
+            Bus::Updi(_) => Wire::Updi,
+            Bus::Tpi => Wire::Tpi,
+        }
+    }
 }
 
 /// UPDI part families (they differ in memory map and NVM controller).
@@ -301,9 +321,26 @@ pub static UPDI_PARTS: &[AvrPart] = &[
     u("AVR32EB32", 0x1E952A, 32768, 64, 512, Eb),
 ];
 
+const fn t(name: &'static str, sig: u32, flash: u32) -> AvrPart {
+    AvrPart {
+        bus: Bus::Tpi,
+        ..p(name, sig, flash, 16, 0, 1)
+    }
+}
+
+/// Parts programmed over TPI, from the device datasheets.
+pub static TPI_PARTS: &[AvrPart] = &[
+    t("ATtiny4", 0x1E8F0A, 512),
+    t("ATtiny5", 0x1E8F09, 512),
+    t("ATtiny9", 0x1E9008, 1024),
+    t("ATtiny10", 0x1E9003, 1024),
+    t("ATtiny102", 0x1E900C, 1024),
+    t("ATtiny104", 0x1E900B, 1024),
+];
+
 /// Every known AVR, ISP parts first.
 pub fn all_parts() -> impl Iterator<Item = &'static AvrPart> {
-    PARTS.iter().chain(UPDI_PARTS)
+    PARTS.iter().chain(UPDI_PARTS).chain(TPI_PARTS)
 }
 
 /// Part by name (case-insensitive; a package suffix after `@` is ignored).
@@ -612,6 +649,7 @@ impl<'a> Isp<'a> {
 pub enum Link<'a> {
     Isp(Isp<'a>),
     Updi(crate::updi::Updi<'a>),
+    Tpi(crate::tpi::Tpi<'a>),
 }
 
 impl<'a> Link<'a> {
@@ -647,14 +685,14 @@ impl<'a> Link<'a> {
     pub fn isp(&mut self) -> Result<&mut Isp<'a>> {
         match self {
             Link::Isp(i) => Ok(i),
-            Link::Updi(_) => Err(Error::Chip("This part is programmed over UPDI".into())),
+            _ => Err(Error::Chip("This part is not programmed over ISP".into())),
         }
     }
 
     pub fn updi(&mut self) -> Result<&mut crate::updi::Updi<'a>> {
         match self {
             Link::Updi(u) => Ok(u),
-            Link::Isp(_) => Err(Error::Chip("This part is programmed over ISP".into())),
+            _ => Err(Error::Chip("This part is not programmed over UPDI".into())),
         }
     }
 
@@ -662,6 +700,7 @@ impl<'a> Link<'a> {
         match self {
             Link::Isp(i) => i.signature(),
             Link::Updi(u) => u.signature(),
+            Link::Tpi(t) => t.signature(),
         }
     }
 
@@ -669,6 +708,7 @@ impl<'a> Link<'a> {
         match self {
             Link::Isp(i) => i.chip_erase(),
             Link::Updi(u) => u.chip_erase(),
+            Link::Tpi(t) => t.chip_erase(),
         }
     }
 
@@ -676,6 +716,7 @@ impl<'a> Link<'a> {
         match self {
             Link::Isp(i) => i.read_flash(part, progress),
             Link::Updi(u) => u.read_flash(part, progress),
+            Link::Tpi(t) => t.read(crate::tpi::FLASH, part.flash as usize, progress),
         }
     }
 
@@ -683,6 +724,7 @@ impl<'a> Link<'a> {
         match self {
             Link::Isp(i) => i.read_eeprom(part, progress),
             Link::Updi(u) => u.read_eeprom(part, progress),
+            Link::Tpi(_) => Err(Error::Chip(format!("{} has no EEPROM", part.name))),
         }
     }
 
@@ -690,6 +732,7 @@ impl<'a> Link<'a> {
         match self {
             Link::Isp(i) => i.write_flash(part, data, progress),
             Link::Updi(u) => u.write_flash(part, data, progress),
+            Link::Tpi(t) => t.write_flash(data, progress),
         }
     }
 
@@ -703,6 +746,7 @@ impl<'a> Link<'a> {
         match self {
             Link::Isp(i) => i.write_eeprom(part, data, old, progress),
             Link::Updi(u) => u.write_eeprom(part, data, old, progress),
+            Link::Tpi(_) => Err(Error::Chip(format!("{} has no EEPROM", part.name))),
         }
     }
 
@@ -710,6 +754,7 @@ impl<'a> Link<'a> {
         match self {
             Link::Isp(i) => i.release(),
             Link::Updi(u) => u.release(),
+            Link::Tpi(t) => t.release(),
         }
     }
 
@@ -722,6 +767,11 @@ impl<'a> Link<'a> {
                 let mut raw = vec![f.low, f.high];
                 raw.extend(f.extended);
                 (raw, format!("0x{:02X}", f.lock))
+            }
+            Link::Tpi(t) => {
+                let lock = t.lock()?;
+                let state = if lock == 0xFF { "unlocked" } else { "locked" };
+                (vec![t.config()?], format!("0x{lock:02X} ({state})"))
             }
             Link::Updi(u) => {
                 let raw = u.fuses()?;
@@ -767,6 +817,16 @@ impl<'a> Link<'a> {
                 }
                 Ok(())
             }
+            Link::Tpi(t) => match values.iter().find(|&&(i, _)| i == 0) {
+                // RSTDISBL (bit 0) programmed turns RESET into a GPIO and
+                // locks TPI out unless 12 V is applied to it
+                Some(&(_, v)) if v & 1 == 0 => Err(Error::Chip(format!(
+                    "0x{v:02X} would disable RESET and lock {} out of TPI",
+                    part.name
+                ))),
+                Some(&(_, v)) => t.write_config(v),
+                None => Ok(()),
+            },
         }
     }
 }
@@ -790,6 +850,7 @@ pub fn fuse_layout(part: &AvrPart) -> Vec<(usize, &'static str)> {
             };
             names.iter().copied().enumerate().collect()
         }
+        Bus::Tpi => vec![(0, "Config")],
         Bus::Updi(f) => {
             let mut v = vec![(0, "WDTCFG"), (1, "BODCFG"), (2, "OSCCFG")];
             if f == UpdiFamily::Tiny {
@@ -815,7 +876,7 @@ mod tests {
     fn newer_updi_families() {
         let fam = |n| match find(n).unwrap().bus {
             Bus::Updi(f) => f,
-            Bus::Isp => panic!("{n} is not UPDI"),
+            _ => panic!("{n} is not UPDI"),
         };
         assert_eq!(fam("AVR16EA28"), UpdiFamily::Ea);
         assert_eq!(fam("AVR32EB32"), UpdiFamily::Eb);
