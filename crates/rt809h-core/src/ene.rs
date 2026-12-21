@@ -1,5 +1,5 @@
 //! ENE KB90xx laptop embedded controllers (KB9010, KB9012, KB9016, KB9018,
-//! KB9022, KB9026, KB9052), programmed in circuit over their EDI (ENE debug
+//! KB9022, KB9026, KB9028, KB9052), programmed in circuit over their EDI (ENE debug
 //! interface) pins. Only the KB9012 has been tried; the others share its
 //! flash controller and are checked against any ID they report.
 //!
@@ -52,6 +52,7 @@ pub static PARTS: &[EnePart] = &[
     kb("KB9018", None),
     kb("KB9022", None),
     kb("KB9026", None),
+    kb("KB9028", None),
     kb("KB9052", None),
 ];
 

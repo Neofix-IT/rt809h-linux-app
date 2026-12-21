@@ -153,7 +153,7 @@ impl VendorChip {
         if self.family == Family::Mcu && self.algo == "AT89_ISP" {
             return crate::at89::find(self.name).map(Driver::At89);
         }
-        if self.family == Family::Mcu && self.algo == "ALGO_KB9012" {
+        if self.family == Family::Mcu && matches!(self.algo, "ALGO_KB9012" | "ALGO_KB9052") {
             if let Some(p) = ene::find(self.name) {
                 return Some(Driver::Ene(p));
             }

@@ -28,7 +28,7 @@ Start **RT809H Programmer** from your application menu (or run `rt809h-gui`).
 | AT89S51/S52/LS51/LS52 in circuit over their serial programming lines | tested on an emulated part |
 | AVR over UPDI (tinyAVR 0/1/2, megaAVR 0, AVR DA/DB/DD/DU/EA/EB) | tested (ATtiny212), other families untested |
 | 24xx I²C EEPROMs and F-RAM, DDR3/DDR4 SPD, RTC EEPROMs, SFP module EEPROMs | tested on an emulated chip |
-| Laptop ECs: ENE KB9010/9012/9016/9018/9022/9026/9052 (EDI), ITE IT8386/8586/8587/8987 and IT8xxx/IT5xxx (SMBus debug port) | untested, in circuit |
+| Laptop ECs: ENE KB9010/9012/9016/9018/9022/9026/9028/9052 (EDI), ITE IT8386/8586/8587/8987 and IT8xxx/IT5xxx (SMBus debug port) | untested, in circuit |
 | 93xx Microwire, parallel NOR/EEPROM, EPROM (read) | experimental¹ |
 | SPI NAND, 25xx/95xx SPI EEPROMs | untested |
 | Parallel NAND (TSOP48, BGA63, OneNAND), GAL/ATF PLDs (read) | untested¹ |
