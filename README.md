@@ -26,6 +26,7 @@ Start **RT809H Programmer** from your application menu (or run `rt809h-gui`).
 | 25-series SPI NOR flash | tested |
 | AVR over ISP (ATmega, ATtiny, AT90USB) | tested (ATmega328P) |
 | AT89S51/S52/LS51/LS52 in circuit over their serial programming lines | tested on an emulated part |
+| ATtiny4/5/9/10/102/104 over TPI | tested on an emulated part |
 | AVR over UPDI (tinyAVR 0/1/2, megaAVR 0, AVR DA/DB/DD/DU/EA/EB) | tested (ATtiny212), other families untested |
 | 24xx I²C EEPROMs and F-RAM, DDR3/DDR4 SPD, RTC EEPROMs, SFP module EEPROMs | tested on an emulated chip |
 | Laptop ECs: ENE KB9010/9012/9016/9018/9022/9026/9028/9052 (EDI), ITE IT8386/8586/8587/8987 and IT8xxx/IT5xxx (SMBus debug port) | untested, in circuit |
@@ -72,6 +73,7 @@ rt809h write firmware.bin                 # erase + program + verify
 rt809h --chip AT24C02 read eeprom.bin     # parts without an ID
 rt809h fuses --updi                       # identify an AVR over UPDI
 rt809h -c ATmega328P fuses --low 0xFF --high 0xDE
+rt809h -c ATtiny10 fuses --set 0=0xFF       # TPI configuration byte
 rt809h --region bios write full-image.bin # only the BIOS region (Intel descriptor)
 rt809h --offset 0x10000 --length 64k read part.bin
 rt809h -c STM32F103x8 read app.bin        # SWD, four wires from the socket

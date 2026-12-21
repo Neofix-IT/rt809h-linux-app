@@ -26,6 +26,9 @@
   byte string, start from a blank buffer
 - AT89S51/S52/LS51/LS52 in circuit over their serial programming lines:
   read, erase, program (tested on an emulated part)
+- ATtiny4/5/9/10/102/104 over TPI on the ISP lines: read, erase, program,
+  configuration and lock byte (tested on an emulated part)
+- 93x07/47/57/67 Microwire EEPROMs
 - Erase and program for microcontrollers on all their logic images (AT89C/S,
   ATmega, W78/W79, S3F9454, TP280x, CS8955, MTV416, PIC12/PIC16/PIC18) and
   GAL/ATF
@@ -40,7 +43,7 @@
 - ITE embedded controllers (IT8386E, IT8586E, IT8587E, IT8987E, generic
   IT8xxx/IT5xxx) in circuit over their SMBus debug port (untested on hardware)
 - More ENE embedded controllers over EDI: KB9010, KB9016, KB9018, KB9022,
-  KB9026, KB9052 (untested on hardware)
+  KB9026, KB9028, KB9052 (untested on hardware)
 - Parallel NAND (TSOP48, BGA63, OneNAND, ...): read, verify and ID check
   (untested on hardware)
 - GAL/ATF PLDs: read and verify, one byte per fuse (untested on hardware)
