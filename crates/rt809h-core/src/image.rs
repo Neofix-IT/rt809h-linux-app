@@ -423,11 +423,13 @@ pub mod microwire {
         let rest = &base[i + 2..];
         let letters = rest.chars().take_while(|c| c.is_ascii_alphabetic()).count();
         let d: String = rest[letters..].chars().take(2).collect();
+        // the x7 parts (one address bit fewer) have the size of their x6
+        // siblings; the image finds the address width itself
         Some(match d.as_str() {
-            "06" => 32,
-            "46" => 128,
-            "56" => 256,
-            "66" => 512,
+            "06" | "07" => 32,
+            "46" | "47" => 128,
+            "56" | "57" => 256,
+            "66" | "67" => 512,
             "76" => 1024,
             "86" => 2048,
             _ => return None,
@@ -841,6 +843,11 @@ mod tests {
         assert_eq!(microwire::size_from_name("93C46@SOIC8"), Some(128));
         assert_eq!(microwire::size_from_name("93LC86B"), Some(2048));
         assert_eq!(microwire::size_from_name("AT93C66A"), Some(512));
+        // sizes the vendor software sends for the x7 parts
+        assert_eq!(microwire::size_from_name("KM93C07"), Some(32));
+        assert_eq!(microwire::size_from_name("ST93C47C(8BIT)"), Some(128));
+        assert_eq!(microwire::size_from_name("AT93C57(16BIT)"), Some(256));
+        assert_eq!(microwire::size_from_name("KM93C67(8BIT)"), Some(512));
     }
 
     #[test]
