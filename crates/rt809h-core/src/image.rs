@@ -423,6 +423,16 @@ pub mod microwire {
         let rest = &base[i + 2..];
         let letters = rest.chars().take_while(|c| c.is_ascii_alphabetic()).count();
         let d: String = rest[letters..].chars().take(2).collect();
+        // AKM numbers its parts one lower than the industry series
+        if base.starts_with("AK93") {
+            return Some(match d.as_str() {
+                "45" => 128,
+                "55" => 256,
+                "65" => 512,
+                "75" => 1024,
+                _ => return None,
+            });
+        }
         // the x7 parts (one address bit fewer) have the size of their x6
         // siblings; the image finds the address width itself
         Some(match d.as_str() {
@@ -856,6 +866,9 @@ mod tests {
         assert_eq!(microwire::size_from_name("ST93C47C(8BIT)"), Some(128));
         assert_eq!(microwire::size_from_name("AT93C57(16BIT)"), Some(256));
         assert_eq!(microwire::size_from_name("KM93C67(8BIT)"), Some(512));
+        assert_eq!(microwire::size_from_name("AK93C45AF@SOIC8"), Some(128));
+        assert_eq!(microwire::size_from_name("AK93C75A@(ISP)"), Some(1024));
+        assert_eq!(microwire::size_from_name("AK93C10A@(ISP)"), None);
     }
 
     #[test]
