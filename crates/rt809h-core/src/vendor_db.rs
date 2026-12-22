@@ -100,6 +100,8 @@ pub enum Driver {
     SpiEeprom(u32),
     /// AT45DB DataFlash.
     DataFlash(crate::dataflash::DataFlashPart),
+    /// OTP area (security registers) of a 25-series flash.
+    SpiOtp(crate::spi_otp::OtpPart),
     /// AVR microcontroller on the ISP header.
     Avr(&'static avr::AvrPart, avr::Memory),
     /// ENE embedded controller, in circuit over EDI.
@@ -122,6 +124,7 @@ impl Driver {
             Driver::I2c(g) => g.size,
             Driver::SpiEeprom(n) => *n,
             Driver::DataFlash(d) => d.size,
+            Driver::SpiOtp(o) => o.size(),
             Driver::Image(_, s) => s.buffer_size(),
             Driver::SpiNand(n) => n.geometry.size(),
             Driver::Avr(p, avr::Memory::Flash) => p.flash,
@@ -174,8 +177,19 @@ impl VendorChip {
                     ..self.as_spi_chip()
                 }))
             }
+            Family::Spi if self.algo.starts_with("ALGO_SPI_") && self.algo.contains("_OTP_") => {
+                let chip = self.as_spi_chip();
+                crate::spi_otp::Style::from_name(self.name, self.algo).map(|style| {
+                    Driver::SpiOtp(crate::spi_otp::OtpPart {
+                        style,
+                        flash_size: chip.size,
+                        id: self.id,
+                        voltage: chip.voltage,
+                    })
+                })
+            }
             Family::Spi
-                if ["25_", "ALGO_25_", "ALGO_SPI_1_OTP", "S25FL_"]
+                if ["25_", "ALGO_25_", "S25FL_"]
                     .iter()
                     .any(|p| self.algo.starts_with(p))
                     && self.id != 0
@@ -694,6 +708,14 @@ mod tests {
             panic!("no M35080 image driver")
         };
         assert_eq!((s.size, s.buffer, s.profile.vcc), (1024, 32, 0x2BC));
+        assert!(matches!(
+            find("GD25Q16C(4*256B OTP)").and_then(|c| c.driver()),
+            Some(Driver::SpiOtp(o)) if o.size() == 1024 && o.id == 0xC84015
+        ));
+        assert!(matches!(
+            find("GD25LR256F(3*1024B OTP)@SOP8").and_then(|c| c.driver()),
+            Some(Driver::SpiOtp(o)) if o.size() == 3072 && o.flash_size == 32 << 20
+        ));
         let t = find("ATtiny10").unwrap();
         assert!(matches!(t.driver(), Some(Driver::Avr(p, _)) if p.bus == avr::Bus::Tpi));
         // EN29GL064B: page and buffer fields of the record reach the block

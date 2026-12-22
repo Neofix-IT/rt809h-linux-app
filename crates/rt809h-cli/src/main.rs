@@ -335,6 +335,7 @@ fn run_part(cli: &Cli, d: &Driver) -> Result<()> {
     if eight_pin && !cli.no_contact_check {
         let v = match d {
             Driver::SpiNand(n) => n.voltage,
+            Driver::SpiOtp(o) => o.voltage,
             _ => Voltage::V3_3,
         };
         if let Some(problem) = p.check_contact_8pin(v)? {

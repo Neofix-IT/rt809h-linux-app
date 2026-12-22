@@ -6,10 +6,12 @@
 //! READ, page program (wrapping in the page), 4 KiB / 32 KiB / 64 KiB and
 //! chip erase. Block protection bits refuse erase and program over the
 //! protected top fraction of the array, like most 25-series parts.
+//! Optionally an OTP area in one of the schemes of [`crate::spi_otp`].
 
 use std::collections::VecDeque;
 
 use super::{pattern, Chip};
+use crate::spi_otp::Style;
 
 pub struct SpiFlash {
     mem: Vec<u8>,
@@ -29,6 +31,12 @@ pub struct SpiFlash {
     queue: VecDeque<u8>,
     stream: Option<usize>,
     events: Vec<String>,
+    otp: Vec<u8>,
+    otp_style: Option<Style>,
+    /// EON OTP mode or Macronix secured OTP mode
+    otp_mode: bool,
+    /// read position in `otp`
+    ostream: Option<usize>,
 }
 
 impl SpiFlash {
@@ -50,6 +58,54 @@ impl SpiFlash {
             queue: VecDeque::new(),
             stream: None,
             events: Vec::new(),
+            otp: Vec::new(),
+            otp_style: None,
+            otp_mode: false,
+            ostream: None,
+        }
+    }
+
+    /// Add an erased OTP area.
+    pub fn with_otp(mut self, style: Style, _flash: usize) -> Self {
+        self.otp = vec![0xFF; style.size() as usize];
+        self.otp_style = Some(style);
+        self
+    }
+
+    pub fn otp(&self) -> &[u8] {
+        &self.otp
+    }
+
+    /// Index in `otp` of a chip address under the current command set.
+    fn otp_index(&self, addr: usize, security: bool) -> Option<usize> {
+        match (self.otp_style?, security, self.otp_mode) {
+            (Style::Registers { count: 4, size }, true, _) => {
+                let r = (addr >> 8) & 0xFF;
+                (r < 4 && addr >> 16 == 0).then(|| r * size as usize + (addr & 0xFF))
+            }
+            (Style::Registers { count, size }, true, _) => {
+                let r = (addr >> 12) & 0xF;
+                let off = addr & 0xFFF;
+                (addr >> 16 == 0 && (1..=count as usize).contains(&r) && off < size as usize)
+                    .then(|| (r - 1) * size as usize + off)
+            }
+            (Style::Eon { size }, false, true) => {
+                let base = self.mem.len() - 4096;
+                (addr >= base && addr < base + size as usize).then(|| addr - base)
+            }
+            (Style::Macronix { size }, false, true) => (addr < size as usize).then_some(addr),
+            _ => None,
+        }
+    }
+
+    /// The register (start, length) in `otp` holding `index`.
+    fn otp_unit(&self, index: usize) -> (usize, usize) {
+        match self.otp_style {
+            Some(Style::Registers { size, .. }) => {
+                let s = size as usize;
+                (index / s * s, s)
+            }
+            _ => (0, self.otp.len()),
         }
     }
 
@@ -89,8 +145,12 @@ impl SpiFlash {
         match (cmd, self.rx.len()) {
             (0x9F, 1) => self.queue.extend(self.id),
             (0x05, 1) => self.stream = None,
+            (0x03, 4) | (0x0B, 5) if self.otp_mode => {
+                self.ostream = self.otp_index(self.addr(), false)
+            }
             (0x03, 4) => self.stream = Some(self.addr()),
             (0x0B, 5) => self.stream = Some(self.addr()),
+            (0x48, 5) => self.ostream = self.otp_index(self.addr(), true),
             _ => {}
         }
     }
@@ -98,6 +158,10 @@ impl SpiFlash {
     fn next_out(&mut self) -> u8 {
         if let Some(b) = self.queue.pop_front() {
             return b;
+        }
+        if let (Some(0x03 | 0x0B | 0x48), Some(i)) = (self.rx.first(), self.ostream) {
+            self.ostream = Some((i + 1) % self.otp.len());
+            return self.otp[i];
         }
         match (self.rx.first(), self.stream) {
             (Some(0x05), _) => self.status,
@@ -118,7 +182,38 @@ impl SpiFlash {
         let n = self.rx.len();
         match cmd {
             0x06 => self.status |= 2,
-            0x04 => self.status &= !2,
+            0x04 => {
+                self.status &= !2;
+                if let Some(Style::Eon { .. }) = self.otp_style {
+                    self.otp_mode = false;
+                }
+            }
+            0x3A if matches!(self.otp_style, Some(Style::Eon { .. })) => self.otp_mode = true,
+            0xB1 if matches!(self.otp_style, Some(Style::Macronix { .. })) => self.otp_mode = true,
+            0xC1 => self.otp_mode = false,
+            0x42 | 0x02 if n > 4 && wel && (cmd == 0x42 || self.otp_mode) => {
+                let a = self.addr();
+                for (i, &d) in self.rx[4..].iter().enumerate() {
+                    match self.otp_index(a + i, cmd == 0x42) {
+                        Some(x) => self.otp[x] &= d,
+                        None => self
+                            .events
+                            .push(format!("spi: OTP program at {:#x} ignored", a + i)),
+                    }
+                }
+                self.status &= !2;
+            }
+            0x44 | 0x20 if n == 4 && wel && (cmd == 0x44 || self.otp_mode) => {
+                let macronix = matches!(self.otp_style, Some(Style::Macronix { .. }));
+                match self.otp_index(self.addr(), cmd == 0x44) {
+                    Some(x) if !macronix => {
+                        let (s, l) = self.otp_unit(x);
+                        self.otp[s..s + l].fill(0xFF);
+                    }
+                    _ => self.events.push("spi: OTP erase ignored".into()),
+                }
+                self.status &= !2;
+            }
             0x50 => self.ewsr = true,
             0x01 if n >= 2 && (wel || self.ewsr) => {
                 self.status = (self.rx[1] & 0xFC) | (self.status & 1);
@@ -178,6 +273,7 @@ impl Chip for SpiFlash {
                 self.rx.clear();
                 self.queue.clear();
                 self.stream = None;
+                self.ostream = None;
                 self.inbits = 0;
                 self.bitcount = 0;
                 self.out = 0xFF;

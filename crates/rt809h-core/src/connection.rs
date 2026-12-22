@@ -403,12 +403,22 @@ pub fn diagrams(chip: Option<&VendorChip>) -> Vec<Diagram> {
         Some(Driver::Ene(p)) => vec![Diagram::Wires(ene_edi(p))],
         Some(Driver::Ite(_)) => vec![Diagram::Wires(ite_smbus())],
         Some(Driver::Stm32(_) | Driver::Nrf(_)) => vec![Diagram::Wires(arm_swd())],
-        Some(Driver::Spi(_) | Driver::SpiEeprom(_) | Driver::DataFlash(_) | Driver::SpiNand(_))
-            if package(c.name).is_some_and(|p| trailing_number(p) == Some(16)) =>
-        {
+        Some(
+            Driver::Spi(_)
+            | Driver::SpiEeprom(_)
+            | Driver::SpiOtp(_)
+            | Driver::DataFlash(_)
+            | Driver::SpiNand(_),
+        ) if package(c.name).is_some_and(|p| trailing_number(p) == Some(16)) => {
             vec![Diagram::Wires(spi_sop16())]
         }
-        Some(Driver::Spi(_) | Driver::SpiEeprom(_) | Driver::DataFlash(_) | Driver::SpiNand(_)) => {
+        Some(
+            Driver::Spi(_)
+            | Driver::SpiEeprom(_)
+            | Driver::SpiOtp(_)
+            | Driver::DataFlash(_)
+            | Driver::SpiNand(_),
+        ) => {
             vec![placement(c.name, true), Diagram::Wires(spi_in_circuit())]
         }
         Some(Driver::I2c(_)) => vec![placement(c.name, true), Diagram::Wires(i2c_in_circuit())],

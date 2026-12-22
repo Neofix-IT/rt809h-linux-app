@@ -19,6 +19,7 @@ pub mod session;
 pub mod spi;
 pub mod spi_eeprom;
 pub mod spi_nand;
+pub mod spi_otp;
 pub mod stm32;
 pub mod swd;
 pub mod tpi;
