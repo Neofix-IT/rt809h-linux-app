@@ -228,7 +228,11 @@ impl VendorChip {
             Family::Mcu if image::mcu::is_image(self.algo) => self.mcu_setup(size32),
             _ => {
                 let size = match self.family {
-                    Family::Microwire => image::microwire::size_from_name(self.name)?,
+                    // 93xx records carry a placeholder size; BR90xx and M35xxx
+                    // ones are right
+                    Family::Microwire if self.algo == image::microwire::IMAGE => {
+                        image::microwire::size_from_name(self.name)?
+                    }
                     _ if size32 > 0 => size32,
                     _ => return None,
                 };
@@ -679,6 +683,17 @@ mod tests {
         );
         let a = find("ATmega328P").unwrap();
         assert!(matches!(a.driver(), Some(Driver::Avr(p, _)) if p.flash == 32768));
+        let br = find("BR9016F").unwrap();
+        let Some(Driver::Image("ALGO_BR90XX", s)) = br.driver() else {
+            panic!("no BR90 image driver")
+        };
+        assert_eq!(&s.params()[..4], &2048u32.to_le_bytes());
+        assert_eq!(&s.params()[36..40], &[1, 0, 8, 1]);
+        let m35 = find("M35080@SOIC8-150").unwrap();
+        let Some(Driver::Image(_, s)) = m35.driver() else {
+            panic!("no M35080 image driver")
+        };
+        assert_eq!((s.size, s.buffer, s.profile.vcc), (1024, 32, 0x2BC));
         let t = find("ATtiny10").unwrap();
         assert!(matches!(t.driver(), Some(Driver::Avr(p, _)) if p.bus == avr::Bus::Tpi));
         // EN29GL064B: page and buffer fields of the record reach the block
