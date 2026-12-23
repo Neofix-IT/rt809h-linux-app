@@ -27,6 +27,8 @@ const ST_BUSY: u8 = 0x01;
 const ST_E_FAIL: u8 = 0x04;
 const ST_P_FAIL: u8 = 0x08;
 const CFG_ECC: u8 = 0x10;
+/// OTP-E: page reads and programs reach the OTP pages
+const CFG_OTP: u8 = 0x40;
 /// pages per erase block on every part in the list
 const PAGES_PER_BLOCK: u32 = 64;
 /// longest page-read time (with on-die ECC) on the listed parts
@@ -39,6 +41,8 @@ pub struct NandGeometry {
     pub pages: u32,
     /// keep the on-die ECC enabled (parts listed as "(ECC_EN)")
     pub ecc: bool,
+    /// the OTP pages (parts listed as "(OTP)") instead of the array
+    pub otp: bool,
 }
 
 impl NandGeometry {
@@ -55,6 +59,20 @@ impl NandGeometry {
             page,
             pages: raw / page,
             ecc,
+            otp: false,
+        })
+    }
+
+    /// The OTP pages of a part whose record gives their total size and the
+    /// page size.
+    pub fn otp(raw: u32, page: u32, ecc: bool) -> Option<Self> {
+        (page >= 512 && raw.is_multiple_of(page) && (1..=64).contains(&(raw / page))).then(|| {
+            NandGeometry {
+                page,
+                pages: raw / page,
+                ecc,
+                otp: true,
+            }
         })
     }
 
@@ -83,14 +101,19 @@ impl<'a> Nand<'a> {
         std::thread::sleep(Duration::from_millis(5));
         let mut n = Nand { bus, geo };
         n.wait(Duration::from_millis(100))?;
-        // clear block protection, set the ECC mode
+        // clear block protection, set the ECC and OTP modes
         n.set_feature(REG_PROTECT, 0x00)?;
         let cfg = n.get_feature(REG_CONFIG)?;
-        let want = if geo.ecc {
+        let mut want = if geo.ecc {
             cfg | CFG_ECC
         } else {
             cfg & !CFG_ECC
         };
+        if geo.otp {
+            want |= CFG_OTP;
+        } else {
+            want &= !CFG_OTP;
+        }
         if want != cfg {
             n.set_feature(REG_CONFIG, want)?;
         }
@@ -181,6 +204,9 @@ impl<'a> Nand<'a> {
 
     /// Erase every block; returns the numbers of blocks that failed (bad).
     pub fn erase(&mut self, progress: Progress) -> Result<Vec<u32>> {
+        if self.geo.otp {
+            return Err(Error::Chip("OTP pages cannot be erased".into()));
+        }
         let blocks = self.geo.pages / PAGES_PER_BLOCK;
         let mut bad = Vec::new();
         for b in 0..blocks {
@@ -214,7 +240,9 @@ impl<'a> Nand<'a> {
         let mut failed = Vec::new();
         let total = data.len() as u64;
         for (i, chunk) in data.chunks(page).enumerate() {
-            if chunk.iter().any(|&b| b != 0xFF) {
+            // OTP pages are programmed once: leave those that already match
+            let same = self.geo.otp && self.read_pages(i as u32, 1)?[..chunk.len()] == *chunk;
+            if !same && chunk.iter().any(|&b| b != 0xFF) {
                 let r = row(i as u32);
                 let mut load = vec![op::PROGRAM_LOAD, 0, 0];
                 load.extend_from_slice(chunk);
@@ -283,6 +311,9 @@ mod tests {
         let g = NandGeometry::from_raw(570_425_344, 4352, false).unwrap();
         assert_eq!((g.page, g.pages), (4352, 131072));
         assert!(NandGeometry::from_raw(16 << 20, 0, false).is_none());
+        let g = NandGeometry::otp(21120, 2112, true).unwrap();
+        assert_eq!((g.page, g.pages, g.otp), (2112, 10, true));
+        assert!(NandGeometry::otp(21120, 0, true).is_none());
     }
 
     #[test]

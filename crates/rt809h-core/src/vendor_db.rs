@@ -216,7 +216,11 @@ impl VendorChip {
             }
             Family::Spi if self.algo == "ALGO_SPINAND_1" => {
                 let ecc = self.name.contains("(ECC_EN)");
-                let geometry = spi_nand::NandGeometry::from_raw(size32, self.buffer, ecc)?;
+                let geometry = if self.name.contains("(OTP)") && size32 < 1 << 20 {
+                    spi_nand::NandGeometry::otp(size32, self.buffer, ecc)?
+                } else {
+                    spi_nand::NandGeometry::from_raw(size32, self.buffer, ecc)?
+                };
                 let id = [(self.id >> 8) as u8, self.id as u8];
                 Some(Driver::SpiNand(SpiNandPart {
                     geometry,
@@ -715,6 +719,10 @@ mod tests {
         assert!(matches!(
             find("GD25LR256F(3*1024B OTP)@SOP8").and_then(|c| c.driver()),
             Some(Driver::SpiOtp(o)) if o.size() == 3072 && o.flash_size == 32 << 20
+        ));
+        assert!(matches!(
+            find("W25N01GV(OTP)(ECC_EN)@SOP16").and_then(|c| c.driver()),
+            Some(Driver::SpiNand(n)) if n.geometry.otp && n.geometry.pages == 10
         ));
         let t = find("ATtiny10").unwrap();
         assert!(matches!(t.driver(), Some(Driver::Avr(p, _)) if p.bus == avr::Bus::Tpi));

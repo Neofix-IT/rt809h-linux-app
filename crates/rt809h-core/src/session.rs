@@ -419,8 +419,11 @@ impl Programmer {
             Driver::SpiNand(n) => {
                 self.with_spi_nand(n.voltage, n.geometry, n.id, |_| Ok(()))?;
                 format!(
-                    "SPI NAND answers: {} pages of {} bytes at {}",
-                    n.geometry.pages, n.geometry.page, n.voltage
+                    "SPI NAND answers: {} {}pages of {} bytes at {}",
+                    n.geometry.pages,
+                    if n.geometry.otp { "OTP " } else { "" },
+                    n.geometry.page,
+                    n.voltage
                 )
             }
             Driver::Image(i, s) if s.id.is_some() => {
@@ -548,6 +551,9 @@ impl Programmer {
             Driver::SpiOtp(o) => self.with_spi_otp(o, |f| f.write(data, progress)),
             Driver::SpiNand(n) => {
                 let (bad, failed) = self.with_spi_nand(n.voltage, n.geometry, n.id, |f| {
+                    if n.geometry.otp {
+                        return Ok((Vec::new(), f.program(data, progress)?));
+                    }
                     note("Erasing".into());
                     let bad = f.erase(&mut |_, _| true)?;
                     note("Programming".into());
