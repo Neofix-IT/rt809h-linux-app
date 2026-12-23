@@ -238,6 +238,16 @@ impl VendorChip {
             Family::I2c if self.algo.starts_with("24_") => {
                 i2c::EepromGeometry::from_name(self.name).map(Driver::I2c)
             }
+            Family::OneWire if self.algo == image::onewire::IMAGE && size32 > 0 => {
+                let mut s = image::onewire::setup(size32, self.t_program)?;
+                if self.buffer > 0 {
+                    s.buffer = u16::try_from(self.buffer).ok()?;
+                }
+                if self.page > 0 {
+                    s.page = self.page as u16;
+                }
+                Some(Driver::Image(self.algo, s))
+            }
             Family::Spi | Family::I2c | Family::OneWire => None,
             Family::Nand if image::nand::is_image(self.algo) => self.nand_setup(size32),
             Family::Pld if image::pld::is_image(self.algo) => self
@@ -724,6 +734,18 @@ mod tests {
             find("W25N01GV(OTP)(ECC_EN)@SOP16").and_then(|c| c.driver()),
             Some(Driver::SpiNand(n)) if n.geometry.otp && n.geometry.pages == 10
         ));
+        // DS2431: block as the vendor software sends it, memory plus the
+        // register page in the stream
+        let Some(Driver::Image(_, s)) = find("DS2431@TO-92").and_then(|c| c.driver()) else {
+            panic!("no DS2431 image driver")
+        };
+        let want: [u8; 40] = [
+            0x80, 0, 0, 0, 0, 0, 0xc6, 0, 0x12, 2, 0x11, 2, 0x94, 2, 0x94, 2, 0, 0, 0, 0, 0x40,
+            0x1f, 0, 0, 8, 0, 0, 0, 0, 1, 0x10, 0, 0, 0, 0x10, 0, 1, 0, 0, 0,
+        ];
+        assert_eq!(&s.params()[..40], &want);
+        assert_eq!(s.buffer_size(), 144);
+        assert!(!image::writable("ALGO_DS2431"));
         let t = find("ATtiny10").unwrap();
         assert!(matches!(t.driver(), Some(Driver::Avr(p, _)) if p.bus == avr::Bus::Tpi));
         // EN29GL064B: page and buffer fields of the record reach the block

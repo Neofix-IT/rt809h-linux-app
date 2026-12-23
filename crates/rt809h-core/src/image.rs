@@ -447,6 +447,22 @@ pub mod microwire {
     }
 }
 
+/// DS2431/DS2433 1-Wire EEPROMs on the `ALGO_DS2431` image. Its read
+/// stream is the memory followed by the 16-byte register page (protection
+/// and copy-protection bytes at 0x80).
+pub mod onewire {
+    use super::Setup;
+
+    pub const IMAGE: &str = "ALGO_DS2431";
+    pub const REGISTERS: u32 = 16;
+
+    pub fn setup(memory: u32, t_program: u32) -> Option<Setup> {
+        let mut s = Setup::new(super::profile(IMAGE)?, memory, 0, t_program);
+        s.size = memory + REGISTERS;
+        Some(s)
+    }
+}
+
 /// Parallel NOR flash (29/39/49-series) on the `ALGO_NOR_*` images.
 pub mod nor {
     use super::Setup;
@@ -613,6 +629,10 @@ static PROFILES: &[(&str, Profile)] = &[
     (
         "ALGO_93_3_16",
         p(0x009E, 0x0212, 0x0294, 0x0294, 0x1, 0x0, 0xEE),
+    ),
+    (
+        "ALGO_DS2431",
+        p(0x00C6, 0x0212, 0x0294, 0x0294, 0x1, 0x0, 0xEE),
     ),
     (
         "ALGO_BR90XX",
@@ -799,6 +819,11 @@ pub fn read_only_reason(image: &str, erase: bool) -> Option<&'static str> {
             "Programming EPROMs is not supported (the programming voltage of each part is \
              not known); reading and verifying work"
         })
+    } else if image == onewire::IMAGE {
+        Some(
+            "Erasing and programming 1-Wire EEPROMs is not supported yet (the register page in the \
+             buffer could write-protect the part for good); reading and verifying work",
+        )
     } else if nand::is_image(image) {
         Some(
             "Erasing and programming parallel NAND is not supported yet; reading and \
