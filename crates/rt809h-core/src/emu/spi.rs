@@ -79,15 +79,8 @@ impl SpiFlash {
     /// Index in `otp` of a chip address under the current command set.
     fn otp_index(&self, addr: usize, security: bool) -> Option<usize> {
         match (self.otp_style?, security, self.otp_mode) {
-            (Style::Registers { count: 4, size }, true, _) => {
-                let r = (addr >> 8) & 0xFF;
-                (r < 4 && addr >> 16 == 0).then(|| r * size as usize + (addr & 0xFF))
-            }
             (Style::Registers { count, size }, true, _) => {
-                let r = (addr >> 12) & 0xF;
-                let off = addr & 0xFFF;
-                (addr >> 16 == 0 && (1..=count as usize).contains(&r) && off < size as usize)
-                    .then(|| (r - 1) * size as usize + off)
+                (addr < count as usize * size as usize).then_some(addr)
             }
             (Style::Eon { size }, false, true) => {
                 let base = self.mem.len() - 4096;

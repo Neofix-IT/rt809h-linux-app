@@ -352,18 +352,19 @@ impl Programmer {
         part: crate::spi_otp::OtpPart,
         f: impl FnOnce(&mut crate::spi_otp::SpiOtp) -> Result<T>,
     ) -> Result<T> {
-        self.power_spi(part.voltage)?;
+        self.power_spi(part.chip.voltage)?;
+        let hz = self.spi_hz;
         let res = (|| {
             let mut bus = SpiBus::init(&mut self.mcu.ftdi, ID_HZ)?;
             let _ = spi::read_signature(&mut bus)?;
             let id = spi::read_id(&mut bus)?;
-            if part.id != 0 && id.as_u32() != part.id {
+            if part.chip.id != 0 && id.as_u32() != part.chip.id {
                 return Err(Error::Chip(format!(
                     "The chip reports ID {id}, expected {:06X}",
-                    part.id
+                    part.chip.id
                 )));
             }
-            bus.set_speed(self.spi_hz.min(10_000_000))?;
+            bus.set_speed(hz)?;
             let mut o = crate::spi_otp::SpiOtp::new(bus, part)?;
             f(&mut o)
         })();
@@ -406,7 +407,11 @@ impl Programmer {
             }
             Driver::SpiOtp(o) => {
                 self.with_spi_otp(o, |_| Ok(()))?;
-                format!("Flash answers; {} ({} bytes)", o.description(), o.size())
+                format!(
+                    "Flash answers; {} bytes of main array, then {}",
+                    o.chip.size,
+                    o.description()
+                )
             }
             Driver::DataFlash(d) => {
                 let s = self.with_dataflash(d, |f| f.status())?;

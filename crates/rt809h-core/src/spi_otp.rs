@@ -1,24 +1,26 @@
 //! One-time-programmable areas of 25-series flash, from the device
 //! datasheets. Three schemes are in use:
 //!
-//! - security registers (GigaDevice, Winbond and most others): read with
-//!   `48h` (address, one dummy byte), programmed with `42h`, erased with
-//!   `44h`. Four 256-byte registers sit at `r << 8`; three 512- or
-//!   1024-byte registers at `r << 12` (r = 1..3).
+//! - security registers (GigaDevice and others): read with `48h` (address,
+//!   one dummy byte), programmed with `42h`, erased with `44h`; the
+//!   registers follow each other from address 0, as the vendor software
+//!   reads them.
 //! - EON: `3Ah` enters OTP mode, which maps the OTP sector over the start
 //!   of the last 4 KiB sector; plain read, page program and sector erase
 //!   then reach it, and `04h` (write disable) leaves the mode.
 //! - Macronix: `B1h` enters the secured OTP area at address 0, `C1h`
 //!   leaves it. It cannot be erased.
 //!
-//! The buffer holds the registers back to back. Writes only touch the
-//! units (register or sector) whose content differs, erasing them first
-//! where bits have to go back to 1. Lock bits are never set.
+//! Like the vendor software, the buffer holds the main array followed by
+//! the OTP area. OTP writes only touch the units (register or sector) whose
+//! content differs, erasing them first where bits have to go back to 1.
+//! Lock bits are never set.
 
 use std::time::{Duration, Instant};
 
-use crate::spi::{Progress, SpiBus};
-use crate::{Error, Result, Voltage};
+use crate::chips::Chip;
+use crate::spi::{Flash, Progress, SpiBus};
+use crate::{Error, Result};
 
 const READ_SR: u8 = 0x05;
 const WREN: u8 = 0x06;
@@ -26,7 +28,6 @@ const WRDI: u8 = 0x04;
 const READ: u8 = 0x03;
 const PROGRAM: u8 = 0x02;
 const SECTOR_ERASE: u8 = 0x20;
-const EXIT_4BYTE: u8 = 0xE9;
 const SEC_READ: u8 = 0x48;
 const SEC_PROGRAM: u8 = 0x42;
 const SEC_ERASE: u8 = 0x44;
@@ -45,11 +46,8 @@ pub enum Style {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OtpPart {
     pub style: Style,
-    /// main array size; the EON OTP sector maps over its last 4 KiB
-    pub flash_size: u32,
-    /// JEDEC ID the chip must report
-    pub id: u32,
-    pub voltage: Voltage,
+    /// the flash itself (ID, main array size, supply)
+    pub chip: Chip,
 }
 
 impl Style {
@@ -108,10 +106,9 @@ impl Style {
     /// Erase/program units as (chip address, length).
     fn units(&self, flash_size: u32) -> Vec<(u32, u32)> {
         match *self {
-            Style::Registers { count: 4, size } => (0..4).map(|r| (r << 8, size as u32)).collect(),
-            Style::Registers { count, size } => {
-                (1..=count as u32).map(|r| (r << 12, size as u32)).collect()
-            }
+            Style::Registers { count, size } => (0..count as u32)
+                .map(|r| (r * size as u32, size as u32))
+                .collect(),
             Style::Eon { size } => vec![(flash_size.saturating_sub(4096), size as u32)],
             Style::Macronix { size } => vec![(0, size as u32)],
         }
@@ -119,8 +116,9 @@ impl Style {
 }
 
 impl OtpPart {
+    /// Buffer size: main array plus OTP area.
     pub fn size(&self) -> u32 {
-        self.style.size()
+        self.chip.size + self.style.size()
     }
 
     pub fn description(&self) -> String {
@@ -135,7 +133,7 @@ impl OtpPart {
 }
 
 pub struct SpiOtp<'a> {
-    bus: SpiBus<'a>,
+    flash: Flash<'a>,
     part: OtpPart,
 }
 
@@ -144,18 +142,46 @@ fn addr3(a: u32) -> [u8; 3] {
 }
 
 impl<'a> SpiOtp<'a> {
-    pub fn new(mut bus: SpiBus<'a>, part: OtpPart) -> Result<Self> {
-        if part.flash_size > 1 << 24 {
-            // the OTP commands are used with three address bytes
-            bus.transfer(&[EXIT_4BYTE], 0)?;
-        }
-        Ok(SpiOtp { bus, part })
+    pub fn new(bus: SpiBus<'a>, part: OtpPart) -> Result<Self> {
+        let flash = Flash::new(bus, part.chip.geometry())?;
+        Ok(SpiOtp { flash, part })
+    }
+
+    /// Main array first (in four-byte mode on large parts), then the OTP
+    /// area with three address bytes.
+    pub fn read(&mut self, progress: Progress) -> Result<Vec<u8>> {
+        let main = self.part.chip.size;
+        let total = self.part.size() as u64;
+        let mut out = self.flash.read(0, main, &mut |d, _| progress(d, total))?;
+        self.flash.finish()?;
+        out.extend(self.otp_read(&mut |d, _| progress(main as u64 + d, total))?);
+        Ok(out)
+    }
+
+    /// Erase, program the main array, then bring the OTP area up to date.
+    pub fn write(&mut self, data: &[u8], progress: Progress) -> Result<()> {
+        let main = self.part.chip.size as usize;
+        let total = self.part.size() as u64;
+        let mut want = data.to_vec();
+        want.resize(total as usize, 0xFF);
+        self.flash.erase_chip(&mut |_, _| true)?;
+        self.flash
+            .program(0, &want[..main], &mut |d, _| progress(d, total))?;
+        self.flash.finish()?;
+        self.otp_write(&want[main..], &mut |d, _| progress(main as u64 + d, total))
+    }
+
+    /// Erase the main array and the OTP area.
+    pub fn erase(&mut self, progress: Progress) -> Result<()> {
+        self.flash.erase_chip(&mut |_, _| true)?;
+        self.flash.finish()?;
+        self.otp_erase(progress)
     }
 
     fn wait(&mut self, limit: Duration) -> Result<()> {
         let t = Instant::now();
         loop {
-            if self.bus.transfer(&[READ_SR], 1)?[0] & 1 == 0 {
+            if self.flash.bus.transfer(&[READ_SR], 1)?[0] & 1 == 0 {
                 return Ok(());
             }
             if t.elapsed() > limit {
@@ -167,16 +193,16 @@ impl<'a> SpiOtp<'a> {
 
     fn enter(&mut self) -> Result<()> {
         match self.part.style {
-            Style::Eon { .. } => self.bus.transfer(&[EON_OTP], 0).map(drop),
-            Style::Macronix { .. } => self.bus.transfer(&[MX_ENTER], 0).map(drop),
+            Style::Eon { .. } => self.flash.bus.transfer(&[EON_OTP], 0).map(drop),
+            Style::Macronix { .. } => self.flash.bus.transfer(&[MX_ENTER], 0).map(drop),
             Style::Registers { .. } => Ok(()),
         }
     }
 
     fn leave(&mut self) -> Result<()> {
         match self.part.style {
-            Style::Eon { .. } => self.bus.transfer(&[WRDI], 0).map(drop),
-            Style::Macronix { .. } => self.bus.transfer(&[MX_EXIT], 0).map(drop),
+            Style::Eon { .. } => self.flash.bus.transfer(&[WRDI], 0).map(drop),
+            Style::Macronix { .. } => self.flash.bus.transfer(&[MX_EXIT], 0).map(drop),
             Style::Registers { .. } => Ok(()),
         }
     }
@@ -195,15 +221,19 @@ impl<'a> SpiOtp<'a> {
         let a = addr3(addr);
         match self.part.style {
             Style::Registers { .. } => self
+                .flash
                 .bus
                 .transfer(&[SEC_READ, a[0], a[1], a[2], 0], len as usize),
-            _ => self.bus.transfer(&[READ, a[0], a[1], a[2]], len as usize),
+            _ => self
+                .flash
+                .bus
+                .transfer(&[READ, a[0], a[1], a[2]], len as usize),
         }
     }
 
-    pub fn read(&mut self, progress: Progress) -> Result<Vec<u8>> {
-        let units = self.part.style.units(self.part.flash_size);
-        let total = self.part.size() as u64;
+    fn otp_read(&mut self, progress: Progress) -> Result<Vec<u8>> {
+        let units = self.part.style.units(self.part.chip.size);
+        let total = self.part.style.size() as u64;
         self.in_mode(|o| {
             let mut out = Vec::with_capacity(total as usize);
             for (addr, len) in units {
@@ -227,8 +257,8 @@ impl<'a> SpiOtp<'a> {
                 ))
             }
         };
-        self.bus.transfer(&[WREN], 0)?;
-        self.bus.transfer(&[cmd, a[0], a[1], a[2]], 0)?;
+        self.flash.bus.transfer(&[WREN], 0)?;
+        self.flash.bus.transfer(&[cmd, a[0], a[1], a[2]], 0)?;
         self.wait(Duration::from_millis(1000))
     }
 
@@ -244,16 +274,16 @@ impl<'a> SpiOtp<'a> {
             let a = addr3(addr + (i * PAGE) as u32);
             let mut frame = vec![cmd, a[0], a[1], a[2]];
             frame.extend_from_slice(page);
-            self.bus.transfer(&[WREN], 0)?;
-            self.bus.transfer(&frame, 0)?;
+            self.flash.bus.transfer(&[WREN], 0)?;
+            self.flash.bus.transfer(&frame, 0)?;
             self.wait(Duration::from_millis(50))?;
         }
         Ok(())
     }
 
     /// Erase every unit (security registers, EON sector).
-    pub fn erase(&mut self, progress: Progress) -> Result<()> {
-        let units = self.part.style.units(self.part.flash_size);
+    fn otp_erase(&mut self, progress: Progress) -> Result<()> {
+        let units = self.part.style.units(self.part.chip.size);
         let n = units.len() as u64;
         self.in_mode(|o| {
             for (i, (addr, _)) in units.into_iter().enumerate() {
@@ -266,10 +296,10 @@ impl<'a> SpiOtp<'a> {
         })
     }
 
-    /// Make the area equal to `data` (shorter data is padded with 0xFF).
-    pub fn write(&mut self, data: &[u8], progress: Progress) -> Result<()> {
-        let units = self.part.style.units(self.part.flash_size);
-        let total = self.part.size() as u64;
+    /// Make the OTP area equal to `data` (shorter data is padded with 0xFF).
+    fn otp_write(&mut self, data: &[u8], progress: Progress) -> Result<()> {
+        let units = self.part.style.units(self.part.chip.size);
+        let total = self.part.style.size() as u64;
         let mut want = data.to_vec();
         want.resize(total as usize, 0xFF);
         self.in_mode(|o| {
@@ -358,52 +388,43 @@ mod tests {
     }
 
     fn run(style: Style, flash: usize) {
-        let part = OtpPart {
-            style,
-            flash_size: flash as u32,
+        let chip = Chip {
+            vendor: "test",
+            name: "test",
             id: 0xC84015,
-            voltage: Voltage::V3_3,
+            size: flash as u32,
+            voltage: crate::Voltage::V3_3,
+            family: crate::chips::Family::Standard,
         };
+        let part = OtpPart { style, chip };
         let mut emu = Mpsse::new(Box::new(
             SpiFlash::new(flash, [0xC8, 0x40, 0x15]).with_otp(style, flash),
         ));
         let mut p = |_: u64, _: u64| true;
-        let size = part.size() as usize;
-        {
-            let bus = SpiBus::on_link(&mut emu, 1_000_000).unwrap();
-            let mut o = SpiOtp::new(bus, part).unwrap();
-            assert!(o.read(&mut p).unwrap().iter().all(|&b| b == 0xFF));
-            let data: Vec<u8> = (0..size).map(|i| (i * 7 + 3) as u8).collect();
-            o.write(&data, &mut p).unwrap();
-            assert_eq!(o.read(&mut p).unwrap(), data);
-            // rewriting with 0→1 changes erases first where the part allows
-            let data2: Vec<u8> = (0..size).map(|i| (i * 5 + 1) as u8).collect();
-            let r = o.write(&data2, &mut p);
-            if let Style::Macronix { .. } = style {
-                assert!(r.is_err());
-            } else {
-                r.unwrap();
-                assert_eq!(o.read(&mut p).unwrap(), data2);
-                o.erase(&mut p).unwrap();
-                assert!(o.read(&mut p).unwrap().iter().all(|&b| b == 0xFF));
-            }
-        }
-        let main_before = (0..flash).map(crate::emu::pattern).collect::<Vec<u8>>();
-        // the main array is untouched
+        let otp = style.size() as usize;
         let bus = SpiBus::on_link(&mut emu, 1_000_000).unwrap();
-        let geo = crate::spi::FlashGeometry {
-            size: flash as u32,
-            page_size: 256,
-            sector_size: 4096,
-            aai: false,
-            global_unlock: false,
-            sector_erase_only: false,
-        };
-        let mut f = crate::spi::Flash::new(bus, geo).unwrap();
+        let mut o = SpiOtp::new(bus, part).unwrap();
+        let first = o.read(&mut p).unwrap();
         assert_eq!(
-            f.read(0, flash as u32, &mut |_, _| true).unwrap(),
-            main_before
+            first[..flash],
+            (0..flash).map(crate::emu::pattern).collect::<Vec<u8>>()[..]
         );
+        assert!(first[flash..].iter().all(|&b| b == 0xFF));
+        assert_eq!(first.len(), flash + otp);
+        let data: Vec<u8> = (0..flash + otp).map(|i| (i * 7 + 3) as u8).collect();
+        o.write(&data, &mut p).unwrap();
+        assert_eq!(o.read(&mut p).unwrap(), data);
+        // rewriting with 0→1 changes erases first where the part allows
+        let data2: Vec<u8> = (0..flash + otp).map(|i| (i * 5 + 1) as u8).collect();
+        let r = o.write(&data2, &mut p);
+        if let Style::Macronix { .. } = style {
+            assert!(r.is_err());
+        } else {
+            r.unwrap();
+            assert_eq!(o.read(&mut p).unwrap(), data2);
+            o.erase(&mut p).unwrap();
+            assert!(o.read(&mut p).unwrap().iter().all(|&b| b == 0xFF));
+        }
     }
 
     #[test]

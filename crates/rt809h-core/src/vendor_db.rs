@@ -178,13 +178,10 @@ impl VendorChip {
                 }))
             }
             Family::Spi if self.algo.starts_with("ALGO_SPI_") && self.algo.contains("_OTP_") => {
-                let chip = self.as_spi_chip();
                 crate::spi_otp::Style::from_name(self.name, self.algo).map(|style| {
                     Driver::SpiOtp(crate::spi_otp::OtpPart {
                         style,
-                        flash_size: chip.size,
-                        id: self.id,
-                        voltage: chip.voltage,
+                        chip: self.as_spi_chip(),
                     })
                 })
             }
@@ -724,11 +721,11 @@ mod tests {
         assert_eq!((s.size, s.buffer, s.profile.vcc), (1024, 32, 0x2BC));
         assert!(matches!(
             find("GD25Q16C(4*256B OTP)").and_then(|c| c.driver()),
-            Some(Driver::SpiOtp(o)) if o.size() == 1024 && o.id == 0xC84015
+            Some(Driver::SpiOtp(o)) if o.size() == (2 << 20) + 1024 && o.chip.id == 0xC84015
         ));
         assert!(matches!(
             find("GD25LR256F(3*1024B OTP)@SOP8").and_then(|c| c.driver()),
-            Some(Driver::SpiOtp(o)) if o.size() == 3072 && o.flash_size == 32 << 20
+            Some(Driver::SpiOtp(o)) if o.style.size() == 3072 && o.chip.size == 32 << 20
         ));
         assert!(matches!(
             find("W25N01GV(OTP)(ECC_EN)@SOP16").and_then(|c| c.driver()),

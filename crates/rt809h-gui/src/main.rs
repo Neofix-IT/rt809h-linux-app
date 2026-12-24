@@ -845,7 +845,7 @@ impl App {
                     value_row(ui, p, "Supply voltage", c.voltage.label());
                 }
                 Some(Driver::SpiOtp(o)) => {
-                    value_row(ui, p, "Supply voltage", o.voltage.label());
+                    value_row(ui, p, "Supply voltage", o.chip.voltage.label());
                     value_row(ui, p, "Area", &o.description());
                 }
                 Some(Driver::Avr(part, _)) => {
