@@ -28,7 +28,16 @@
   read, erase, program (tested on an emulated part)
 - ATtiny4/5/9/10/102/104 over TPI on the ISP lines: read, erase, program,
   configuration and lock byte (tested on an emulated part)
-- 93x07/47/57/67 Microwire EEPROMs
+- 93x07/47/57/67 and AKM AK93C45/55/65/75 Microwire EEPROMs, ROHM BR90xx
+  and ST M35080/M35160/M35128 on their logic images
+- OTP areas of 25-series flash: the "(OTP)" entries read and write the main
+  array followed by the security registers, the EON OTP sector or the
+  Macronix secured OTP area, laid out as the vendor software saves them
+  (tested on an emulated flash)
+- OTP pages of SPI NAND
+- DS2431/DS2433 1-Wire EEPROMs (read and verify)
+- Logic-image profiles for AM29BL, AT49F1024, LH28F, MBM29F, MX29L, M2716
+  and M27V322: every parallel NOR part of the list is now handled
 - Erase and program for microcontrollers on all their logic images (AT89C/S,
   ATmega, W78/W79, S3F9454, TP280x, CS8955, MTV416, PIC12/PIC16/PIC18) and
   GAL/ATF
