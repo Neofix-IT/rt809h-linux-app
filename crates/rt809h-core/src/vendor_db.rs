@@ -743,6 +743,21 @@ mod tests {
         assert_eq!(&s.params()[..40], &want);
         assert_eq!(s.buffer_size(), 144);
         assert!(!image::writable("ALGO_DS2431"));
+        // blocks of newly profiled images, as captured from the vendor software
+        for (name, hex) in [
+            ("LH28F320BFE-PBTL@TSOP48", "00 00 40 00 00 00 c8 00 8d 00 11 02 94 02 94 02 e8 fd 00 00 64 00 00 00 20 00 00 00 00 01 00 00 00 00 10 00 01 00 00 00 00 00 00 00"),
+            ("M27C322", "00 00 40 00 00 00 9e 00 8d 00 11 02 94 02 bc 02 00 00 00 00 32 00 00 00 08 00 00 00 00 01 00 00 00 00 10 00 01 00 00 00 85 00 8d 00"),
+            ("AT49F1025@PLCC44", "00 00 02 00 00 00 a8 00 12 02 11 02 94 02 58 02 50 c3 00 00 f4 01 00 00 08 00 00 00 00 01 00 00 00 00 10 00 01 00 00 01 00 00 00 00"),
+        ] {
+            let Some(Driver::Image(_, s)) = find(name).and_then(|c| c.driver()) else {
+                panic!("no image driver for {name}")
+            };
+            let want: Vec<u8> = hex
+                .split(' ')
+                .map(|b| u8::from_str_radix(b, 16).unwrap())
+                .collect();
+            assert_eq!(&s.params()[..44], &want[..], "{name}");
+        }
         let t = find("ATtiny10").unwrap();
         assert!(matches!(t.driver(), Some(Driver::Avr(p, _)) if p.bus == avr::Bus::Tpi));
         // EN29GL064B: page and buffer fields of the record reach the block
