@@ -285,7 +285,7 @@ fn decode(raw: &[u8], layout: &[Step]) -> Replies {
     let mut nack = false;
     for s in layout {
         match *s {
-            Step::Ack => nack |= it.next().map_or(true, |a| a & 1 != 0),
+            Step::Ack => nack |= it.next().is_none_or(|a| a & 1 != 0),
             Step::Data => data.push(it.next().copied().unwrap_or(0xFF)),
         }
     }
@@ -463,9 +463,9 @@ impl<'a> Dbgr<'a> {
         let mut l = vec![Step::Ack; c.replies];
         c.read_n(DBG_BLOCK, n as usize);
         l.push(Step::Ack);
-        l.extend(std::iter::repeat(Step::Data).take(n as usize));
+        l.extend(std::iter::repeat_n(Step::Data, n as usize));
         c.cs_high();
-        l.extend(std::iter::repeat(Step::Ack).take(c.replies - l.len()));
+        l.extend(std::iter::repeat_n(Step::Ack, c.replies - l.len()));
         let r = self.run(c, &l)?;
         if r.nack {
             return Err(Error::Protocol(format!(
@@ -714,7 +714,7 @@ mod tests {
         }
 
         fn data_read(&mut self) -> u8 {
-            if self.reg == REG_INDDR && self.window() >> 8 == 0x7FFF_FD {
+            if self.reg == REG_INDDR && self.window() >> 8 == 0x7F_FFFD {
                 if let Some(p) = self.read_ptr {
                     self.read_ptr = Some(p + 1);
                     return self.flash[p as usize % self.flash.len()];
@@ -742,8 +742,8 @@ mod tests {
                     self.regs[r] = b;
                     if self.reg == REG_INDDR {
                         match self.window() >> 8 {
-                            0x7FFF_FE => self.flash_cs_high(),
-                            0x7FFF_FD => self.flash_byte_out(b),
+                            0x7F_FFFE => self.flash_cs_high(),
+                            0x7F_FFFD => self.flash_byte_out(b),
                             _ => {}
                         }
                     }
