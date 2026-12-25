@@ -147,13 +147,31 @@ impl Mcu {
     }
 
     /// Program the whole chip; the MCU answers `AA 55` when done.
-    pub fn image_program(&mut self, tail: [u8; 5], data: &[u8], progress: Progress) -> Result<()> {
+    ///
+    /// NAND images take the whole chip page by page and the vendor software
+    /// reads no answer afterwards; with `answer_optional` a missing `AA 55`
+    /// is accepted (the verify pass shows the result).
+    pub fn image_program(
+        &mut self,
+        tail: [u8; 5],
+        data: &[u8],
+        answer_optional: bool,
+        progress: Progress,
+    ) -> Result<()> {
         self.command(CMD_PROGRAM, 0x00, 0x00, tail)?;
         for (i, c) in data.chunks(65536).enumerate() {
             self.ftdi.write(c)?;
             if !progress((i * 65536 + c.len()) as u64, data.len() as u64) {
                 return Err(Error::Cancelled);
             }
+        }
+        if answer_optional {
+            return match self.ftdi.read_timeout(2, Duration::from_secs(5)) {
+                Ok(r) if !r.is_empty() && r[..] != [0xAA, 0x55] => {
+                    Err(Error::Chip(format!("programming failed (status {r:02X?})")))
+                }
+                _ => Ok(()),
+            };
         }
         let prev = self.ftdi.read_timeout;
         self.ftdi.read_timeout = Duration::from_secs(60);
@@ -863,11 +881,6 @@ pub fn read_only_reason(image: &str, erase: bool) -> Option<&'static str> {
         Some(
             "Erasing and programming 1-Wire EEPROMs is not supported yet (the register page in the \
              buffer could write-protect the part for good); reading and verifying work",
-        )
-    } else if nand::is_image(image) {
-        Some(
-            "Erasing and programming parallel NAND is not supported yet; reading and \
-             verifying work",
         )
     } else {
         None

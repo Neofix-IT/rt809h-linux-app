@@ -851,7 +851,7 @@ mod tests {
             unreachable!()
         };
         assert_eq!(s.id.unwrap().bytes(), [0xAD, 0x76]);
-        assert!(!image::writable(n.algo));
+        assert!(image::writable(n.algo));
     }
 
     #[test]

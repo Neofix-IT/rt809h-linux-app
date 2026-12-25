@@ -1149,7 +1149,7 @@ impl Programmer {
         progress: crate::spi::Progress,
         note: &mut dyn FnMut(String),
     ) -> Result<()> {
-        use crate::image::{mcu, nor, pld};
+        use crate::image::{mcu, nand, nor, pld};
         if stream.len() != setup.size as usize {
             return Err(Error::Chip(format!(
                 "image is {} bytes, chip holds {}",
@@ -1157,13 +1157,14 @@ impl Programmer {
                 setup.size
             )));
         }
-        let erase = mcu::is_image(image) || pld::is_image(image) || nor::is_flash(image);
+        let nand = nand::is_image(image);
+        let erase = mcu::is_image(image) || pld::is_image(image) || nor::is_flash(image) || nand;
         let config = mcu::config_after_write(image).then(|| {
             let n = (setup.config as usize).min(stream.len());
             &stream[stream.len() - n..]
         });
         let written = self.with_image(image, setup, |m| {
-            if mcu::is_image(image) {
+            if mcu::is_image(image) || nand {
                 check_image_id(m, setup)?;
             }
             if erase {
@@ -1172,7 +1173,7 @@ impl Programmer {
                 log::debug!("erase status {st:02X}");
                 note("Programming".into());
             }
-            m.image_program(setup.tail(), stream, progress)?;
+            m.image_program(setup.tail(), stream, nand, progress)?;
             match config {
                 Some(c) if !c.is_empty() => Ok(Some((c, m.image_write_config(setup.tail(), c)?))),
                 _ => Ok(None),
@@ -1196,13 +1197,20 @@ impl Programmer {
         progress: crate::spi::Progress,
         note: &mut dyn FnMut(String),
     ) -> Result<()> {
+        let nand = crate::image::nand::is_image(image);
         let st = self.with_image(image, setup, |m| {
-            if crate::image::mcu::is_image(image) {
+            if crate::image::mcu::is_image(image) || nand {
                 check_image_id(m, setup)?;
             }
             m.image_erase(setup)
         })?;
         log::debug!("erase status {st:02X}");
+        if nand {
+            // factory bad blocks keep their markers; a blank check lists them
+            note("Erased (bad blocks are left alone; a blank check shows them)".into());
+            progress(1, 1);
+            return Ok(());
+        }
         note("Checking that the chip is blank".into());
         let back = self.image_chip_read(image, setup, progress)?;
         match back.iter().position(|&b| b != 0xFF) {
