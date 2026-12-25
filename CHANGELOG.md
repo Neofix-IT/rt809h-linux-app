@@ -53,7 +53,8 @@
   IT8xxx/IT5xxx) in circuit over their SMBus debug port (untested on hardware)
 - More ENE embedded controllers over EDI: KB9010, KB9016, KB9018, KB9022,
   KB9026, KB9028, KB9052 (untested on hardware)
-- Parallel NAND (TSOP48, BGA63, OneNAND, ...): read, verify and ID check
+- Parallel NAND (TSOP48, BGA63, OneNAND, ...): read, verify, ID check,
+  erase and program following the vendor's sequence
   (untested on hardware)
 - GAL/ATF PLDs: read and verify, one byte per fuse (untested on hardware)
 - Microcontrollers on their logic images: PIC10/12/16/18, AT89/W78/W79

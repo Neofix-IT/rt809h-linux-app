@@ -32,7 +32,7 @@ Start **RT809H Programmer** from your application menu (or run `rt809h-gui`).
 | Laptop ECs: ENE KB9010/9012/9016/9018/9022/9026/9028/9052 (EDI), ITE IT8386/8586/8587/8987 and IT8xxx/IT5xxx (SMBus debug port) | untested, in circuit |
 | 93xx Microwire, BR90xx, M35080, parallel NOR/EEPROM, EPROM (read), DS2431/DS2433 1-Wire (read) | experimental¹ |
 | SPI NAND (also its OTP pages), 25xx/95xx SPI EEPROMs, OTP areas of 25-series flash | untested |
-| Parallel NAND (TSOP48, BGA63, OneNAND), GAL/ATF PLDs (read) | untested¹ |
+| Parallel NAND (TSOP48, BGA63, OneNAND), GAL/ATF PLDs | untested¹ |
 | MCUs on logic images: PIC10/12/16/18, AT89/W78/W79 8051s, ATmega, S3F9454, TP280x, CS8955, MTV416 (read, erase, program) | untested¹ |
 | STM32 F0/F1/F2/F3/F4/F7/G0/G4/L4 and GD32/APM32 F103 over SWD, nRF51/nRF52 over SWD | tested on an emulated target |
 | AT45DB DataFlash, M45PE | untested |
